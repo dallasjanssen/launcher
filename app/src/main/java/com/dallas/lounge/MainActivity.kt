@@ -14,6 +14,7 @@ import androidx.activity.addCallback
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 
@@ -21,6 +22,7 @@ class MainActivity : ComponentActivity(), HomeActions {
     private lateinit var prefs: AppPrefs
     private var resumeTick by mutableIntStateOf(0)
     private var packageTick by mutableIntStateOf(0)
+    private var resumed by mutableStateOf(false)
 
     private val packageReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) { packageTick++ }
@@ -45,12 +47,18 @@ class MainActivity : ComponentActivity(), HomeActions {
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
 
-        setContent { HomeScreen(prefs, resumeTick, packageTick, this) }
+        setContent { HomeScreen(prefs, resumeTick, packageTick, resumed, this) }
     }
 
     override fun onResume() {
         super.onResume()
+        resumed = true
         resumeTick++
+    }
+
+    override fun onPause() {
+        resumed = false
+        super.onPause()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -82,6 +90,9 @@ class MainActivity : ComponentActivity(), HomeActions {
             ?: packageManager.getLaunchIntentForPackage(CABLE_TV)
         if (intent != null) start(intent) else Toast.makeText(this, "Cable TV isn't installed", Toast.LENGTH_SHORT).show()
     }
+
+    override fun watchChannel(channel: FavoriteChannel) =
+        start(Intent(Intent.ACTION_VIEW, channel.tuneUri()).setPackage(CABLE_TV))
 
     override fun openSettings() = start(Intent(Settings.ACTION_SETTINGS))
 

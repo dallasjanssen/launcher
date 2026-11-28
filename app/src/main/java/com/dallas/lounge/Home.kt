@@ -1,5 +1,8 @@
 package com.dallas.lounge
 
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
 import android.text.format.DateFormat
 import android.view.KeyEvent as AndroidKey
 import androidx.activity.compose.BackHandler
@@ -25,6 +28,7 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -56,6 +60,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.style.TextOverflow
@@ -74,14 +79,16 @@ interface HomeActions {
     fun launch(app: AppEntry)
     fun watchLive()
     fun openCableTv()
+    fun watchChannel(channel: FavoriteChannel)
     fun openSettings()
     fun openAppInfo(pkg: String)
 }
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-fun HomeScreen(prefs: AppPrefs, resumeTick: Int, packageTick: Int, actions: HomeActions) {
+fun HomeScreen(prefs: AppPrefs, resumeTick: Int, packageTick: Int, resumed: Boolean, actions: HomeActions) {
     val context = LocalContext.current
+    val scroll = rememberScrollState()
     var apps by remember { mutableStateOf<List<AppEntry>>(emptyList()) }
     var prefsVersion by remember { mutableIntStateOf(0) }
     var showHidden by remember { mutableStateOf(false) }
@@ -92,6 +99,25 @@ fun HomeScreen(prefs: AppPrefs, resumeTick: Int, packageTick: Int, actions: Home
         val started = System.currentTimeMillis()
         apps = withContext(Dispatchers.IO) { loadApps(context) }
         android.util.Log.i("Lounge", "Loaded ${apps.size} apps in ${System.currentTimeMillis() - started} ms")
+    }
+
+    // Cable TV's favorites: read again when Cable TV says they changed, and each minute while Lounge is
+    // on screen so what's-on and the progress bars stay current. Nothing runs while another app is open.
+    var favorites by remember { mutableStateOf<List<FavoriteChannel>>(emptyList()) }
+    var favoritesTick by remember { mutableIntStateOf(0) }
+    DisposableEffect(Unit) {
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) { favoritesTick++ }
+        }
+        runCatching { context.contentResolver.registerContentObserver(FAVORITES_URI, true, observer) }
+        onDispose { context.contentResolver.unregisterContentObserver(observer) }
+    }
+    LaunchedEffect(favoritesTick, resumed) {
+        if (!resumed) return@LaunchedEffect
+        while (true) {
+            favorites = withContext(Dispatchers.IO) { loadFavorites(context) }
+            delay(60_000 - System.currentTimeMillis() % 60_000)
+        }
     }
 
     val hidden = remember(prefsVersion) { prefs.hidden }
@@ -114,6 +140,7 @@ fun HomeScreen(prefs: AppPrefs, resumeTick: Int, packageTick: Int, actions: Home
             if (liveFocused) return@LaunchedEffect
         }
     }
+    LaunchedEffect(liveFocused) { if (liveFocused) scroll.animateScrollTo(0) }
     LaunchedEffect(pendingFocus, shown) {
         val pkg = pendingFocus ?: return@LaunchedEffect
         delay(30)
@@ -128,7 +155,8 @@ fun HomeScreen(prefs: AppPrefs, resumeTick: Int, packageTick: Int, actions: Home
         Column(
             Modifier
                 .fillMaxSize()
-                .padding(top = 32.dp, bottom = 8.dp)
+                .verticalScroll(scroll)
+                .padding(top = 32.dp, bottom = 28.dp)
         ) {
             Row(Modifier.padding(horizontal = Gutter), verticalAlignment = Alignment.Top) {
                 Clock(Modifier.weight(1f))
@@ -137,12 +165,28 @@ fun HomeScreen(prefs: AppPrefs, resumeTick: Int, packageTick: Int, actions: Home
 
             Spacer(Modifier.height(20.dp))
 
-            Row(Modifier.padding(horizontal = Gutter).fillMaxWidth().height(172.dp), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+            Row(Modifier.padding(horizontal = Gutter).fillMaxWidth().height(164.dp), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                 LiveCard(
                     Modifier.weight(1.6f).fillMaxHeight().focusRequester(liveFocus).onFocusChanged { liveFocused = it.hasFocus },
                     onClick = actions::watchLive,
                 )
                 CableCard(cableTv, Modifier.weight(1f).fillMaxHeight(), onClick = actions::openCableTv)
+            }
+
+            if (favorites.isNotEmpty()) {
+                Spacer(Modifier.height(22.dp))
+                Text("FAVORITE CHANNELS", style = Type.Section, color = Ink.Text3, modifier = Modifier.padding(horizontal = Gutter))
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .focusGroup()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = Gutter),
+                    horizontalArrangement = Arrangement.spacedBy(18.dp),
+                ) {
+                    favorites.forEach { ch -> ChannelCard(ch, onClick = { actions.watchChannel(ch) }) }
+                }
             }
 
             Spacer(Modifier.height(22.dp))
@@ -578,4 +622,77 @@ private fun MenuRow(icon: ImageVector?, text: String, modifier: Modifier = Modif
         Text(text, style = Type.Label, color = fg)
     }
     Spacer(Modifier.height(4.dp))
+}
+
+/* ---------------------------------------------------------------- favorite channels */
+
+private val ChannelW = 184.dp
+private val ChannelH = 114.dp
+
+/** A favorite channel: its logo, what's on now with a progress bar, and what's next once focused. */
+@Composable
+private fun ChannelCard(ch: FavoriteChannel, onClick: () -> Unit) {
+    val context = LocalContext.current
+    var focused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(if (focused) 1.08f else 1f, tween(160), label = "scale")
+    val labelAlpha by animateFloatAsState(if (focused) 1f else 0f, tween(160), label = "label")
+    val shape = RoundedCornerShape(14.dp)
+
+    var logo by remember(ch.logoUrl) { mutableStateOf(ch.logoUrl?.let { Logos.cached(it) }) }
+    LaunchedEffect(ch.logoUrl) {
+        val url = ch.logoUrl ?: return@LaunchedEffect
+        if (logo == null) logo = withContext(Dispatchers.IO) { Logos.load(context, url) }
+    }
+    val progress = ch.progress()
+
+    Column(Modifier.width(ChannelW), horizontalAlignment = Alignment.CenterHorizontally) {
+        Spacer(Modifier.height(8.dp))
+        Box(
+            Modifier
+                .size(ChannelW, ChannelH)
+                .scale(scale)
+                .shadow(if (focused) 18.dp else 2.dp, shape)
+                .clip(shape)
+                .background(Brush.verticalGradient(listOf(Ink.Surface2, Ink.Surface)))
+                .border(if (focused) 3.dp else 1.dp, if (focused) Ink.Focus else Ink.Glass, shape)
+                .focusAmount { focused = it }
+                .remoteClick(onClick),
+        ) {
+            Box(
+                Modifier.fillMaxWidth().height(ChannelH - 36.dp).padding(start = 30.dp, end = 30.dp, top = 12.dp, bottom = 6.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                val image = logo
+                if (image != null) {
+                    Image(image, ch.name, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                } else {
+                    Text(ch.name, style = Type.Title, color = Ink.Text, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+                }
+            }
+            if (ch.number > 0) {
+                Text("${ch.number}", style = Type.Badge, color = Ink.Text3, modifier = Modifier.padding(start = 9.dp, top = 8.dp))
+            }
+            Column(
+                Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .background(Color(0x59000000))
+                    .padding(start = 11.dp, end = 11.dp, top = 6.dp, bottom = 8.dp)
+            ) {
+                Text(ch.nowTitle ?: ch.name, style = Type.Label, color = Ink.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(5.dp))
+                Box(Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)).background(Color(0x2EFFFFFF))) {
+                    if (progress != null) {
+                        Box(Modifier.fillMaxWidth(progress).fillMaxHeight().background(Ink.Accent))
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Text(
+            if (ch.nextTitle != null) "${ch.name}  ·  Next: ${ch.nextTitle}" else ch.name,
+            style = Type.Label, color = Ink.Text2, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.alpha(labelAlpha).padding(horizontal = 4.dp),
+        )
+    }
 }

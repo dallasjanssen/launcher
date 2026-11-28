@@ -3,6 +3,7 @@
 A clean, ad-free home screen for Google TV, built around the Cable TV app (`com.dallas.cabletv`).
 
 - **Watch Live TV** opens Cable TV on the last channel (`cabletv://live`). **Guide & On Demand** opens Cable TV's main screen.
+- **Favorite channels** shows Cable TV's favorites for the active profile, with logo, what's on now and a progress bar. OK tunes to the channel (`cabletv://channel?id=…`). Cable TV 96 or later shares them through its read-only `com.dallas.cabletv.favorites` provider, which only Lounge may read.
 - **Your apps** shows every installed TV app with its banner art. Hold OK (or press Menu) on an app to move it, hide it, or open its app info.
 - At power-on it opens Cable TV automatically, with Lounge underneath.
 
