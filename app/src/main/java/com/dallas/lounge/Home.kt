@@ -127,6 +127,7 @@ fun HomeScreen(prefs: AppPrefs, resumeTick: Int, packageTick: Int, resumed: Bool
 
     val liveFocus = remember { FocusRequester() }
     val tileFocus = remember { mutableMapOf<String, FocusRequester>() }
+    val firstChannelFocus = remember { FocusRequester() }
 
     // Every return to Home puts focus back on Live TV. The window has to have focus first, and on a
     // cold start the card may not be laid out yet, so keep asking until it takes.
@@ -180,12 +181,20 @@ fun HomeScreen(prefs: AppPrefs, resumeTick: Int, packageTick: Int, resumed: Bool
                 Row(
                     Modifier
                         .fillMaxWidth()
+                        // Coming down from the cards above (or up from the apps) always lands on the first channel.
+                        .focusProperties { enter = { firstChannelFocus } }
                         .focusGroup()
                         .horizontalScroll(rememberScrollState())
                         .padding(horizontal = Gutter),
                     horizontalArrangement = Arrangement.spacedBy(18.dp),
                 ) {
-                    favorites.forEach { ch -> ChannelCard(ch, onClick = { actions.watchChannel(ch) }) }
+                    favorites.forEachIndexed { i, ch ->
+                        ChannelCard(
+                            ch,
+                            modifier = if (i == 0) Modifier.focusRequester(firstChannelFocus) else Modifier,
+                            onClick = { actions.watchChannel(ch) },
+                        )
+                    }
                 }
             }
 
@@ -196,6 +205,10 @@ fun HomeScreen(prefs: AppPrefs, resumeTick: Int, packageTick: Int, resumed: Bool
             Row(
                 Modifier
                     .fillMaxWidth()
+                    // Entering the apps row always lands on the first app.
+                    .focusProperties {
+                        enter = { shown.firstOrNull()?.let { tileFocus[it.packageName] } ?: FocusRequester.Default }
+                    }
                     .focusGroup()
                     .horizontalScroll(rememberScrollState())
                     .padding(horizontal = Gutter),
@@ -631,7 +644,7 @@ private val ChannelH = 114.dp
 
 /** A favorite channel: its logo, what's on now with a progress bar, and what's next once focused. */
 @Composable
-private fun ChannelCard(ch: FavoriteChannel, onClick: () -> Unit) {
+private fun ChannelCard(ch: FavoriteChannel, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val context = LocalContext.current
     var focused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(if (focused) 1.08f else 1f, tween(160), label = "scale")
@@ -648,7 +661,7 @@ private fun ChannelCard(ch: FavoriteChannel, onClick: () -> Unit) {
     Column(Modifier.width(ChannelW), horizontalAlignment = Alignment.CenterHorizontally) {
         Spacer(Modifier.height(8.dp))
         Box(
-            Modifier
+            modifier
                 .size(ChannelW, ChannelH)
                 .scale(scale)
                 .shadow(if (focused) 18.dp else 2.dp, shape)
