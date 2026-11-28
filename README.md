@@ -1,0 +1,41 @@
+# Lounge
+
+A clean, ad-free home screen for Google TV, built around the Cable TV app (`com.dallas.cabletv`).
+
+- **Watch Live TV** opens Cable TV on the last channel (`cabletv://live`). **Guide & On Demand** opens Cable TV's main screen.
+- **Your apps** shows every installed TV app with its banner art. Hold OK (or press Menu) on an app to move it, hide it, or open its app info.
+- At power-on it opens Cable TV automatically, with Lounge underneath.
+
+## How it becomes Home
+
+Google TV doesn't let another launcher be the default Home. Disabling Google's launcher makes the setup app's
+recovery screen loop, and disabling the setup app (`com.google.android.tungsten.setupwraith`) **deletes the
+saved Wi-Fi networks**, so leave both enabled.
+
+Instead, Lounge includes an accessibility service, `HomeButtonService`, that:
+- catches the remote's Home button and opens Lounge;
+- replaces Google's home screen whenever it appears anyway; and
+- opens Cable TV the first time that happens after each power-on.
+
+Its config only subscribes to window changes from Google's launcher package.
+
+## Build and install
+
+Needs JDK 17 (Android Studio's bundled one works) and the Android SDK.
+
+```sh
+export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
+./gradlew assembleRelease
+adb install -r app/build/outputs/apk/release/app-release.apk
+adb shell settings put secure enabled_accessibility_services com.dallas.lounge/com.dallas.lounge.HomeButtonService
+adb shell settings put secure accessibility_enabled 1
+```
+
+The release build is minified, which makes Compose start several times faster than a debug build, and it is signed with the local debug key so it can be sideloaded.
+
+## Remove
+
+```sh
+adb shell settings put secure enabled_accessibility_services null
+adb uninstall com.dallas.lounge
+```

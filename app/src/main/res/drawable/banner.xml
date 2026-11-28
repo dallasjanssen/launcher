@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 16:9 banner for the TV app list: graphite field, amber arc and a white bar. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="320dp" android:height="180dp"
+    android:viewportWidth="320" android:viewportHeight="180">
+    <path android:fillColor="#0D0F13" android:pathData="M0,0h320v180h-320z" />
+    <path android:fillColor="#20242C" android:pathData="M0,120h320v60h-320z" />
+    <path android:strokeColor="#F6A723" android:strokeWidth="12" android:strokeLineCap="round"
+        android:pathData="M120,104a40,40 0 0 1 80,0" />
+    <path android:fillColor="#F3F4F6"
+        android:pathData="M120,116h80a5,5 0 0 1 0,10h-80a5,5 0 0 1 0,-10z" />
+</vector>
