@@ -19,6 +19,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -27,12 +28,15 @@ import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PlayArrow
@@ -40,6 +44,8 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -93,7 +99,14 @@ fun HomeScreen(prefs: AppPrefs, resumeTick: Int, packageTick: Int, resumed: Bool
     var prefsVersion by remember { mutableIntStateOf(0) }
     var showHidden by remember { mutableStateOf(false) }
     var menuFor by remember { mutableStateOf<AppEntry?>(null) }
+    // The app to put focus back on, and a counter so asking again for the same app still runs.
     var pendingFocus by remember { mutableStateOf<String?>(null) }
+    var focusRequestId by remember { mutableIntStateOf(0) }
+    fun focusApp(pkg: String?) {
+        pendingFocus = pkg ?: return
+        focusRequestId++
+    }
+    var focusedApp by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(packageTick) {
         val started = System.currentTimeMillis()
@@ -123,7 +136,44 @@ fun HomeScreen(prefs: AppPrefs, resumeTick: Int, packageTick: Int, resumed: Bool
     val hidden = remember(prefsVersion) { prefs.hidden }
     val sorted = remember(apps, prefsVersion) { prefs.sort(apps.filter { it.packageName != CABLE_TV }) }
     val shown = if (showHidden) sorted else sorted.filter { it.packageName !in hidden }
-    val cableTv = apps.firstOrNull { it.packageName == CABLE_TV }
+
+    // Move mode: the picked-up app rides Left and Right through a working copy of the order, which is
+    // saved only when OK drops it. Back puts everything back as it was.
+    var moving by remember { mutableStateOf<String?>(null) }
+    var moveOrder by remember { mutableStateOf<List<String>>(emptyList()) }
+    val rowApps = if (moving == null) shown else {
+        val byPackage = sorted.associateBy { it.packageName }
+        moveOrder.mapNotNull { byPackage[it] }
+            .filter { showHidden || it.packageName !in hidden || it.packageName == moving }
+    }
+
+    /** Swaps the moving app with its visible neighbour, so hidden apps keep their places. */
+    fun stepMove(by: Int) {
+        val pkg = moving ?: return
+        val visible = rowApps.map { it.packageName }
+        val i = visible.indexOf(pkg)
+        val other = visible.getOrNull(i + by) ?: return
+        val list = moveOrder.toMutableList()
+        val a = list.indexOf(pkg)
+        val b = list.indexOf(other)
+        if (a < 0 || b < 0) return
+        list[a] = other
+        list[b] = pkg
+        moveOrder = list
+        focusApp(pkg)
+    }
+
+    fun dropMove() {
+        prefs.order = moveOrder
+        prefsVersion++
+        focusApp(moving)
+        moving = null
+    }
+
+    BackHandler(enabled = moving != null) {
+        focusApp(moving)
+        moving = null
+    }
 
     val liveFocus = remember { FocusRequester() }
     val tileFocus = remember { mutableMapOf<String, FocusRequester>() }
@@ -142,11 +192,16 @@ fun HomeScreen(prefs: AppPrefs, resumeTick: Int, packageTick: Int, resumed: Bool
         }
     }
     LaunchedEffect(liveFocused) { if (liveFocused) scroll.animateScrollTo(0) }
-    LaunchedEffect(pendingFocus, shown) {
+    // Puts focus back on an app after the menu closes or the app changes place. A tile that moves can be
+    // taken out of the row and put back, which drops its focus, so this runs after every step too.
+    // The app menu keeps focus through its closing animation and then hands it to the row's first app,
+    // so keep reclaiming it for a moment rather than asking once.
+    LaunchedEffect(focusRequestId) {
         val pkg = pendingFocus ?: return@LaunchedEffect
-        delay(30)
-        runCatching { tileFocus[pkg]?.requestFocus() }
-        pendingFocus = null
+        repeat(12) {
+            if (focusedApp != pkg) runCatching { tileFocus[pkg]?.requestFocus() }
+            delay(40)
+        }
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -171,7 +226,7 @@ fun HomeScreen(prefs: AppPrefs, resumeTick: Int, packageTick: Int, resumed: Bool
                     Modifier.weight(1.6f).fillMaxHeight().focusRequester(liveFocus).onFocusChanged { liveFocused = it.hasFocus },
                     onClick = actions::watchLive,
                 )
-                CableCard(cableTv, Modifier.weight(1f).fillMaxHeight(), onClick = actions::openCableTv)
+                GuideCard(Modifier.weight(1f).fillMaxHeight(), onClick = actions::openCableTv)
             }
 
             if (favorites.isNotEmpty()) {
@@ -199,7 +254,14 @@ fun HomeScreen(prefs: AppPrefs, resumeTick: Int, packageTick: Int, resumed: Bool
             }
 
             Spacer(Modifier.height(22.dp))
-            Text("YOUR APPS", style = Type.Section, color = Ink.Text3, modifier = Modifier.padding(horizontal = Gutter))
+            if (moving == null) {
+                Text("YOUR APPS", style = Type.Section, color = Ink.Text3, modifier = Modifier.padding(horizontal = Gutter))
+            } else {
+                Text(
+                    "MOVING  ·  LEFT / RIGHT TO MOVE  ·  OK TO DROP  ·  BACK TO CANCEL",
+                    style = Type.Section, color = Ink.Accent, modifier = Modifier.padding(horizontal = Gutter),
+                )
+            }
             Spacer(Modifier.height(12.dp))
 
             Row(
@@ -214,14 +276,26 @@ fun HomeScreen(prefs: AppPrefs, resumeTick: Int, packageTick: Int, resumed: Bool
                     .padding(horizontal = Gutter),
                 horizontalArrangement = Arrangement.spacedBy(18.dp),
             ) {
-                shown.forEach { app ->
-                    AppTile(
-                        app = app,
-                        dimmed = app.packageName in hidden,
-                        modifier = Modifier.focusRequester(tileFocus.getOrPut(app.packageName) { FocusRequester() }),
-                        onClick = { actions.launch(app) },
-                        onMenu = { menuFor = app },
-                    )
+                rowApps.forEachIndexed { index, app ->
+                    // Keyed by app, so the tile being moved keeps its focus as it changes place.
+                    key(app.packageName) {
+                        val isMoving = app.packageName == moving
+                        AppTile(
+                            app = app,
+                            index = index,
+                            dimmed = app.packageName in hidden,
+                            moving = isMoving,
+                            faded = moving != null && !isMoving,
+                            modifier = Modifier.focusRequester(tileFocus.getOrPut(app.packageName) { FocusRequester() }),
+                            onClick = { if (isMoving) dropMove() else if (moving == null) actions.launch(app) },
+                            onMenu = { if (moving == null) menuFor = app },
+                            onStep = ::stepMove,
+                            onFocused = { has ->
+                                if (has) focusedApp = app.packageName
+                                else if (focusedApp == app.packageName) focusedApp = null
+                            },
+                        )
+                    }
                 }
                 if (hidden.isNotEmpty()) {
                     HiddenToggle(count = hidden.size, showing = showHidden, onClick = { showHidden = !showHidden })
@@ -244,24 +318,22 @@ fun HomeScreen(prefs: AppPrefs, resumeTick: Int, packageTick: Int, resumed: Bool
             exit = slideOutHorizontally(tween(180)) { it },
         ) {
             val app = menuFor ?: return@AnimatedVisibility
-            val index = sorted.indexOfFirst { it.packageName == app.packageName }
             AppMenu(
                 app = app,
                 isHidden = app.packageName in hidden,
-                canMoveLeft = index > 0,
-                canMoveRight = index in 0 until sorted.lastIndex,
-                onDismiss = { pendingFocus = app.packageName; menuFor = null },
-                onMove = { by ->
-                    prefs.move(sorted, app.packageName, by)
-                    prefsVersion++
-                    pendingFocus = app.packageName
+                canMove = shown.size > 1,
+                onDismiss = { focusApp(app.packageName); menuFor = null },
+                onMove = {
+                    moveOrder = sorted.map { it.packageName }
+                    moving = app.packageName
+                    focusApp(app.packageName)
                     menuFor = null
                 },
                 onToggleHidden = {
                     prefs.hidden = if (app.packageName in hidden) hidden - app.packageName else hidden + app.packageName
                     prefsVersion++
                     menuFor = null
-                    pendingFocus = if (showHidden || app.packageName in hidden) app.packageName else null
+                    focusApp(if (showHidden || app.packageName in hidden) app.packageName else null)
                 },
                 onOpen = { menuFor = null; actions.launch(app) },
                 onInfo = { menuFor = null; actions.openAppInfo(app.packageName) },
@@ -441,30 +513,88 @@ private fun LiveCard(modifier: Modifier, onClick: () -> Unit) {
     }
 }
 
+/** Programme blocks for the guide drawing: each row's block widths, as fractions of the grid width. */
+private val GuideRows = listOf(
+    listOf(0.22f, 0.34f, 0.18f, 0.40f),
+    listOf(0.30f, 0.16f, 0.38f, 0.30f),
+    listOf(0.14f, 0.42f, 0.26f, 0.30f),
+    listOf(0.36f, 0.24f, 0.20f, 0.36f),
+)
+
+/** Where "now" sits across the grid, and so which block in each row is on now. */
+private const val GuideNow = 0.34f
+
+/**
+ * Cable TV's guide and on-demand, drawn as a little programme grid in teal and indigo with an amber
+ * "now" line, to pair with the orange Live TV card.
+ */
 @Composable
-private fun CableCard(app: AppEntry?, modifier: Modifier, onClick: () -> Unit) {
+private fun GuideCard(modifier: Modifier, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(if (focused) 1.035f else 1f, tween(180), label = "scale")
+    val glow by animateFloatAsState(if (focused) 1f else 0f, tween(220), label = "glow")
     val shape = RoundedCornerShape(22.dp)
+    val teal = Color(0xFF2BB3A6)
 
     Box(
         modifier
             .scale(scale)
-            .shadow(if (focused) 24.dp else 0.dp, shape)
+            .shadow(if (focused) 28.dp else 0.dp, shape, ambientColor = teal, spotColor = teal)
             .clip(shape)
-            .background(Ink.Surface2)
-            .border(if (focused) 3.dp else 1.dp, if (focused) Ink.Focus else Ink.Glass, shape)
+            .background(
+                Brush.linearGradient(
+                    listOf(Color(0xFF155E63), Color(0xFF1B3157), Color(0xFF2A1D4E)),
+                    start = Offset.Zero, end = Offset(700f, 520f),
+                )
+            )
+            .border(if (focused) 3.dp else 0.dp, if (focused) Ink.Focus else Color.Transparent, shape)
             .focusAmount { focused = it }
             .remoteClick(onClick)
     ) {
-        app?.banner?.let {
-            Image(it, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().alpha(if (focused) 0.75f else 0.5f))
+        Canvas(Modifier.fillMaxSize()) {
+            val left = size.width * 0.08f
+            val gridW = size.width * 1.05f
+            val top = size.height * 0.12f
+            val rowH = size.height * 0.095f
+            val gap = size.height * 0.035f
+            val radius = CornerRadius(rowH * 0.32f)
+            val nowX = left + gridW * GuideNow
+
+            GuideRows.forEachIndexed { r, blocks ->
+                val y = top + r * (rowH + gap)
+                var x = left
+                blocks.forEach { width ->
+                    val w = gridW * width
+                    val onNow = nowX in x..(x + w)
+                    val alpha = when {
+                        onNow -> 0.30f + 0.12f * glow
+                        x > nowX -> 0.10f
+                        else -> 0.06f
+                    }
+                    drawRoundRect(
+                        Color.White.copy(alpha = alpha),
+                        topLeft = Offset(x + 2.dp.toPx(), y),
+                        size = Size(w - 4.dp.toPx(), rowH),
+                        cornerRadius = radius,
+                    )
+                    x += w
+                }
+            }
+
+            val gridBottom = top + GuideRows.size * (rowH + gap) - gap
+            drawLine(Ink.Accent, Offset(nowX, top - 6.dp.toPx()), Offset(nowX, gridBottom + 4.dp.toPx()), strokeWidth = 2.dp.toPx())
+            drawCircle(Ink.Accent, radius = 4.dp.toPx(), center = Offset(nowX, top - 6.dp.toPx()))
         }
-        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xE60D0F13)))))
+
+        Box(
+            Modifier.fillMaxSize().background(
+                Brush.verticalGradient(0.45f to Color.Transparent, 1f to Color(0xCC0B1422))
+            )
+        )
         Column(Modifier.align(Alignment.BottomStart).padding(20.dp)) {
             Text("Guide & On Demand", style = Type.Title, color = Ink.Text)
             Spacer(Modifier.height(3.dp))
-            Text("Open Cable TV", style = Type.Body, color = Ink.Text2)
+            Text("What's on, and what's next", style = Type.Body, color = Ink.Text.copy(alpha = 0.78f))
         }
     }
 }
@@ -475,25 +605,72 @@ private val Gutter = 56.dp
 private val TileW = 172.dp
 private val TileH = 96.75.dp
 
+/**
+ * One app. While [moving], the tile is lifted with an amber outline and arrows, Left and Right go to
+ * [onStep] instead of moving focus, and Up and Down are held so the tile can't be dropped elsewhere.
+ * [faded] tiles are the others while something is being moved.
+ */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun AppTile(app: AppEntry, dimmed: Boolean, modifier: Modifier, onClick: () -> Unit, onMenu: () -> Unit) {
+private fun AppTile(
+    app: AppEntry,
+    index: Int,
+    dimmed: Boolean,
+    moving: Boolean,
+    faded: Boolean,
+    modifier: Modifier,
+    onClick: () -> Unit,
+    onMenu: () -> Unit,
+    onStep: (Int) -> Unit,
+    onFocused: (Boolean) -> Unit,
+) {
     var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(if (focused) 1.09f else 1f, tween(160), label = "scale")
-    val labelAlpha by animateFloatAsState(if (focused) 1f else 0f, tween(160), label = "label")
+    val scale by animateFloatAsState(if (moving) 1.12f else if (focused) 1.09f else 1f, tween(160), label = "scale")
+    val labelAlpha by animateFloatAsState(if (focused || moving) 1f else 0f, tween(160), label = "label")
+    val fade by animateFloatAsState(if (faded) 0.45f else 1f, tween(200), label = "fade")
     val shape = RoundedCornerShape(14.dp)
+    val outline = when {
+        moving -> Ink.Accent
+        focused -> Ink.Focus
+        else -> Color.Transparent
+    }
 
-    Column(Modifier.width(TileW), horizontalAlignment = Alignment.CenterHorizontally) {
+    // Keep the moving tile on screen as it travels along the row.
+    val bring = remember { BringIntoViewRequester() }
+    LaunchedEffect(index, moving) { if (moving) runCatching { bring.bringIntoView() } }
+
+    val moveKeys = if (!moving) Modifier else Modifier.onPreviewKeyEvent { e ->
+        val key = e.nativeKeyEvent
+        when (key.keyCode) {
+            AndroidKey.KEYCODE_DPAD_LEFT, AndroidKey.KEYCODE_DPAD_RIGHT -> {
+                if (key.action == AndroidKey.ACTION_DOWN) onStep(if (key.keyCode == AndroidKey.KEYCODE_DPAD_LEFT) -1 else 1)
+                true
+            }
+            AndroidKey.KEYCODE_DPAD_UP, AndroidKey.KEYCODE_DPAD_DOWN -> true
+            else -> false
+        }
+    }
+
+    Column(
+        Modifier.width(TileW).alpha(fade).bringIntoViewRequester(bring),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
         Spacer(Modifier.height(8.dp))
         Box(
             modifier
                 .size(TileW, TileH)
                 .scale(scale)
-                .shadow(if (focused) 18.dp else 2.dp, shape)
+                .shadow(
+                    if (moving) 26.dp else if (focused) 18.dp else 2.dp, shape,
+                    ambientColor = if (moving) Ink.Accent else Color.Black,
+                    spotColor = if (moving) Ink.Accent else Color.Black,
+                )
                 .clip(shape)
                 .background(Ink.Surface2)
-                .border(if (focused) 3.dp else 0.dp, if (focused) Ink.Focus else Color.Transparent, shape)
+                .border(if (moving || focused) 3.dp else 0.dp, outline, shape)
                 .alpha(if (dimmed) 0.4f else 1f)
-                .focusAmount { focused = it }
+                .focusAmount { focused = it ; onFocused(it) }
+                .then(moveKeys)
                 .remoteClick(onClick, onMenu),
             contentAlignment = Alignment.Center,
         ) {
@@ -513,12 +690,27 @@ private fun AppTile(app: AppEntry, dimmed: Boolean, modifier: Modifier, onClick:
                         .background(Color(0x99000000), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp)
                 )
             }
+            if (moving) {
+                MoveArrow(Icons.AutoMirrored.Filled.KeyboardArrowLeft, Modifier.align(Alignment.CenterStart).padding(start = 6.dp))
+                MoveArrow(Icons.AutoMirrored.Filled.KeyboardArrowRight, Modifier.align(Alignment.CenterEnd).padding(end = 6.dp))
+            }
         }
         Spacer(Modifier.height(10.dp))
         Text(
-            app.label, style = Type.Label, color = Ink.Text, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            if (moving) "OK to drop here" else app.label,
+            style = Type.Label, color = if (moving) Ink.Accent else Ink.Text, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.alpha(labelAlpha)
         )
+    }
+}
+
+@Composable
+private fun MoveArrow(icon: ImageVector, modifier: Modifier) {
+    Box(
+        modifier.size(26.dp).background(Ink.Accent, CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, null, tint = Ink.Bg, modifier = Modifier.size(20.dp))
     }
 }
 
@@ -572,10 +764,9 @@ private fun RoundButton(icon: ImageVector, label: String, onClick: () -> Unit) {
 private fun AppMenu(
     app: AppEntry,
     isHidden: Boolean,
-    canMoveLeft: Boolean,
-    canMoveRight: Boolean,
+    canMove: Boolean,
     onDismiss: () -> Unit,
-    onMove: (Int) -> Unit,
+    onMove: () -> Unit,
     onToggleHidden: () -> Unit,
     onOpen: () -> Unit,
     onInfo: () -> Unit,
@@ -606,8 +797,7 @@ private fun AppMenu(
         Spacer(Modifier.height(18.dp))
 
         MenuRow(Icons.Filled.PlayArrow, "Open", Modifier.focusRequester(first), onClick = onOpen)
-        if (canMoveLeft) MenuRow(Icons.AutoMirrored.Filled.ArrowBack, "Move left") { onMove(-1) }
-        if (canMoveRight) MenuRow(Icons.AutoMirrored.Filled.ArrowForward, "Move right") { onMove(1) }
+        if (canMove) MenuRow(Icons.AutoMirrored.Filled.ArrowForward, "Move", onClick = onMove)
         MenuRow(null, if (isHidden) "Show on home" else "Hide from home", onClick = onToggleHidden)
         MenuRow(Icons.Filled.Info, "App info", onClick = onInfo)
     }

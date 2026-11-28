@@ -87,14 +87,4 @@ class AppPrefs(context: Context) {
         val rank = order.withIndex().associate { (i, p) -> p to i }
         return apps.sortedWith(compareBy<AppEntry> { rank[it.packageName] ?: Int.MAX_VALUE }.thenBy { it.label.lowercase() })
     }
-
-    /** Moves [pkg] one place left (-1) or right (+1) within [current] and saves it. */
-    fun move(current: List<AppEntry>, pkg: String, by: Int) {
-        val list = current.map { it.packageName }.toMutableList()
-        val i = list.indexOf(pkg)
-        val j = i + by
-        if (i < 0 || j !in list.indices) return
-        list.add(j, list.removeAt(i))
-        order = list
-    }
 }
