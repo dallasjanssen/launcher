@@ -989,7 +989,7 @@ private fun ResumeCard(item: ContinueItem, modifier: Modifier = Modifier, onClic
     }
 }
 
-/** "Update Lounge" next to Settings, when GitHub has a newer build. OK downloads and installs it. */
+/** "Update Cable TV", "Update Lounge" or "Update apps" next to Settings. OK downloads and installs them. */
 @Composable
 private fun UpdatePill(update: UpdateState, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
@@ -1009,6 +1009,6 @@ private fun UpdatePill(update: UpdateState, onClick: () -> Unit) {
     ) {
         Box(Modifier.size(8.dp).background(fg, CircleShape))
         Spacer(Modifier.width(10.dp))
-        Text(update.status ?: "Update Lounge", style = Type.Label, color = fg)
+        Text(update.status ?: update.label, style = Type.Label, color = fg)
     }
 }

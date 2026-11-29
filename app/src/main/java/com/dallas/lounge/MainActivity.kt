@@ -23,8 +23,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** A newer Lounge on GitHub, and what installing it is doing. Shown as a pill next to Settings. */
-data class UpdateState(val versionCode: Int, val status: String? = null, val busy: Boolean = false)
+/** Newer builds of Lounge or Cable TV on GitHub, and what installing them is doing. Shown next to Settings. */
+data class UpdateState(val label: String, val status: String? = null, val busy: Boolean = false)
 
 class MainActivity : ComponentActivity(), HomeActions {
     private lateinit var prefs: AppPrefs
@@ -32,13 +32,23 @@ class MainActivity : ComponentActivity(), HomeActions {
     private var packageTick by mutableIntStateOf(0)
     private var resumed by mutableStateOf(false)
     private var update by mutableStateOf<UpdateState?>(null)
-    private var release: Updater.Release? = null
+    // Builds waiting to install, Cable TV first. Each one starts once the one before it is installed.
+    private var releases: List<Updater.Release> = emptyList()
     private var updateCheckedAt = 0L
     // The build waiting for the install permission; the install carries on when the viewer comes back.
     private var pendingInstall = false
 
     private val packageReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) { packageTick++ }
+        override fun onReceive(context: Context, intent: Intent) {
+            packageTick++
+            // Cable TV finished updating: drop it from the list and carry on with the next app.
+            val pkg = intent.data?.schemeSpecificPart ?: return
+            if (intent.action == Intent.ACTION_PACKAGE_REPLACED && releases.any { it.target.packageName == pkg }) {
+                val wasInstalling = update?.status?.startsWith("Installing") == true
+                setReleases(releases.filter { it.target.packageName != pkg })
+                if (wasInstalling && releases.isNotEmpty()) installUpdate()
+            }
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -81,31 +91,39 @@ class MainActivity : ComponentActivity(), HomeActions {
 
     private fun checkForUpdate() {
         lifecycleScope.launch {
-            val found = withContext(Dispatchers.IO) { runCatching { Updater.latest(BuildConfig.VERSION_CODE) }.getOrNull() }
-            if (found != null && update?.busy != true) {
-                release = found
-                update = UpdateState(found.versionCode)
-            }
+            val found = withContext(Dispatchers.IO) { runCatching { Updater.available(this@MainActivity) }.getOrDefault(emptyList()) }
+            if (update?.busy != true) setReleases(found)
         }
     }
 
-    /** Downloads the newer build and opens the system installer. Android asks the viewer to confirm. */
+    private fun setReleases(list: List<Updater.Release>) {
+        releases = list
+        update = when (list.size) {
+            0 -> null
+            1 -> UpdateState("Update ${list[0].target.name}")
+            else -> UpdateState("Update apps")
+        }
+    }
+
+    /** Downloads the next build and installs it. Android may ask the viewer to confirm. */
     override fun installUpdate() {
-        val target = release ?: return
+        val target = releases.firstOrNull() ?: return
+        val label = update?.label ?: "Update"
         if (update?.busy == true) return
         if (!packageManager.canRequestPackageInstalls()) {
             pendingInstall = true
-            update = UpdateState(target.versionCode, "Allow installs on the next screen")
+            update = UpdateState(label, "Allow installs on the next screen")
             start(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
             return
         }
-        update = UpdateState(target.versionCode, "Downloading", busy = true)
+        val name = target.target.name
+        update = UpdateState(label, "Downloading $name", busy = true)
         lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) { runCatching { Updater.download(this@MainActivity, target) } }
             result
-                .mapCatching { Updater.install(this@MainActivity, it) }
-                .onSuccess { update = UpdateState(target.versionCode, "Installing") }
-                .onFailure { update = UpdateState(target.versionCode, "Didn't work, try again") }
+                .mapCatching { Updater.install(this@MainActivity, target, it) }
+                .onSuccess { update = UpdateState(label, "Installing $name") }
+                .onFailure { update = UpdateState(label, "$name didn't update, try again") }
         }
     }
 
