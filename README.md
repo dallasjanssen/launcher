@@ -42,6 +42,10 @@ export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
 adb install -r app/build/outputs/apk/release/app-release.apk
 adb shell settings put secure enabled_accessibility_services com.dallas.lounge/com.dallas.lounge.HomeButtonService
 adb shell settings put secure accessibility_enabled 1
+# One-time owner choice (App info → Allow restricted settings), so updates keep the service on:
+adb shell appops set com.dallas.lounge ACCESS_RESTRICTED_SETTINGS allow
+# Lets Lounge install its own updates without the "install unknown apps" screen:
+adb shell appops set com.dallas.lounge REQUEST_INSTALL_PACKAGES allow
 ```
 
 **Don't force-stop Lounge** (`am force-stop`, or Force stop in App info). Android switches off a force-stopped app's accessibility service, so Home goes back to Google's screen until you run the two `settings put` lines above again.
