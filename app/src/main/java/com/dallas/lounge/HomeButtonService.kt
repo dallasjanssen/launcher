@@ -33,7 +33,10 @@ class HomeButtonService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
         if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         if (event.packageName != GOOGLE_HOME) return
-        if (shouldStartCableTv()) startCableTv() else openLounge()
+        // The first time after power-on, Lounge goes underneath Cable TV. If Google's home screen comes
+        // back over Cable TV in the next few seconds, only Cable TV is brought back, so nothing flickers.
+        val firstAfterBoot = bootLaunchAt == 0L
+        if (shouldStartCableTv()) startCableTv(withLounge = firstAfterBoot) else openLounge()
     }
 
     override fun onInterrupt() {}
@@ -65,13 +68,14 @@ class HomeButtonService : AccessibilityService() {
         runCatching { startActivity(loungeIntent()) }.onFailure { Log.w(TAG, "Couldn't open Lounge", it) }
     }
 
-    /** Lounge underneath, Cable TV on top, so Back from Cable TV lands on Lounge. */
-    private fun startCableTv() {
+    /** Cable TV on top, with Lounge underneath when [withLounge], so Back from Cable TV lands on Lounge. */
+    private fun startCableTv(withLounge: Boolean) {
         val cable = packageManager.getLeanbackLaunchIntentForPackage(CABLE_TV)
             ?: packageManager.getLaunchIntentForPackage(CABLE_TV)
             ?: return openLounge()
         lastOpen = SystemClock.uptimeMillis()
-        runCatching { startActivities(arrayOf(loungeIntent(), cable.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))) }
+        cable.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { if (withLounge) startActivities(arrayOf(loungeIntent(), cable)) else startActivity(cable) }
             .onFailure { Log.w(TAG, "Couldn't open Cable TV", it) }
     }
 
