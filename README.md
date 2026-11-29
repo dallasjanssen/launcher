@@ -48,6 +48,14 @@ adb shell settings put secure accessibility_enabled 1
 
 The release build is minified, which makes Compose start several times faster than a debug build, and it is signed with the local debug key so it can be sideloaded.
 
+## If Home goes back to Google's screen
+
+The Home-button service is off. Check with
+`adb shell settings get secure enabled_accessibility_services`, and turn it back on with the two
+`settings put` lines above. Two things switch it off: force-stopping Lounge, and installing a Lounge APK
+through Android's installer screen (for example from a file manager), which Android treats as
+side-loaded and restricts. Lounge's own updater avoids the second.
+
 ## Remove
 
 ```sh
