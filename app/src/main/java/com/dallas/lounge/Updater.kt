@@ -35,9 +35,15 @@ object Updater {
     }.getOrNull()
 
     /** Every installed target with a newer build on GitHub, Cable TV first. Call off the main thread. */
-    fun available(context: Context): List<Release> = TARGETS.mapNotNull { target ->
-        val installed = installedVersion(context, target.packageName) ?: return@mapNotNull null
-        runCatching { latest(target, installed) }.getOrNull()
+    fun available(context: Context): List<Release> {
+        var failure: Throwable? = null
+        val found = TARGETS.mapNotNull { target ->
+            val installed = installedVersion(context, target.packageName) ?: return@mapNotNull null
+            runCatching { latest(target, installed) }.onFailure { failure = it }.getOrNull()
+        }
+        // Only report a failure when nothing could be checked, so one slow repo doesn't hide the other.
+        failure?.let { if (found.isEmpty()) throw it }
+        return found
     }
 
     private fun open(url: String, readTimeoutMs: Int): HttpURLConnection =

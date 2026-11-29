@@ -25,7 +25,8 @@ Its config only subscribes to window changes from Google's launcher package.
 Every push to `main` builds a signed release and publishes it as `build-<run number>` on this repo's
 Releases. Each time Lounge comes on screen (at most once an hour) it checks for a newer build and shows
 **Update Lounge**, **Update Cable TV** or **Update apps** next to Settings: Lounge also watches Cable TV's
-releases on dallasjanssen/cabletv. OK downloads and installs each one, Cable TV first, through a
+releases on dallasjanssen/cabletv. The circular-arrows button beside Settings checks right away instead of
+waiting for the hourly check. OK downloads and installs each one, Cable TV first, through a
 PackageInstaller session, so Lounge becomes the installer of record and Android 12+ may skip the prompt
 next time. Cable TV updates are started by a press, never silently, so a recording is never cut off.
 Lounge's own updates name Lounge as the installing store, so Android doesn't apply side-loaded "restricted settings",

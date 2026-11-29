@@ -41,6 +41,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -53,6 +54,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
@@ -91,11 +93,20 @@ interface HomeActions {
     fun openSettings()
     fun openAppInfo(pkg: String)
     fun installUpdate()
+    fun checkForUpdates()
 }
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-fun HomeScreen(prefs: AppPrefs, resumeTick: Int, packageTick: Int, resumed: Boolean, update: UpdateState?, actions: HomeActions) {
+fun HomeScreen(
+    prefs: AppPrefs,
+    resumeTick: Int,
+    packageTick: Int,
+    resumed: Boolean,
+    update: UpdateState?,
+    checkingUpdates: Boolean,
+    actions: HomeActions,
+) {
     val context = LocalContext.current
     val scroll = rememberScrollState()
     var apps by remember { mutableStateOf<List<AppEntry>>(emptyList()) }
@@ -227,6 +238,8 @@ fun HomeScreen(prefs: AppPrefs, resumeTick: Int, packageTick: Int, resumed: Bool
                     UpdatePill(update, onClick = actions::installUpdate)
                     Spacer(Modifier.width(12.dp))
                 }
+                RoundButton(Icons.Outlined.Refresh, "Check for updates", spinning = checkingUpdates, onClick = actions::checkForUpdates)
+                Spacer(Modifier.width(12.dp))
                 RoundButton(Icons.Outlined.Settings, "Settings", onClick = actions::openSettings)
             }
 
@@ -773,10 +786,15 @@ private fun HiddenToggle(count: Int, showing: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun RoundButton(icon: ImageVector, label: String, onClick: () -> Unit) {
+private fun RoundButton(icon: ImageVector, label: String, spinning: Boolean = false, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
     val bg by animateColorAsState(if (focused) Ink.Focus else Ink.Glass, tween(140), label = "bg")
     val scale by animateFloatAsState(if (focused) 1.1f else 1f, tween(140), label = "scale")
+    // Turns while an update check runs. Only composed while spinning, so it costs nothing otherwise.
+    val turn = if (spinning) {
+        rememberInfiniteTransition(label = "spin")
+            .animateFloat(0f, 360f, infiniteRepeatable(tween(900, easing = LinearEasing)), label = "turn").value
+    } else 0f
     Box(
         Modifier
             .padding(top = 6.dp)
@@ -788,7 +806,7 @@ private fun RoundButton(icon: ImageVector, label: String, onClick: () -> Unit) {
             .remoteClick(onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, label, tint = if (focused) Ink.Bg else Ink.Text, modifier = Modifier.size(22.dp))
+        Icon(icon, label, tint = if (focused) Ink.Bg else Ink.Text, modifier = Modifier.size(22.dp).rotate(turn))
     }
 }
 

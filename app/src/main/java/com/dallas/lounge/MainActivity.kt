@@ -32,6 +32,7 @@ class MainActivity : ComponentActivity(), HomeActions {
     private var packageTick by mutableIntStateOf(0)
     private var resumed by mutableStateOf(false)
     private var update by mutableStateOf<UpdateState?>(null)
+    private var checkingUpdates by mutableStateOf(false)
     // Builds waiting to install, Cable TV first. Each one starts once the one before it is installed.
     private var releases: List<Updater.Release> = emptyList()
     private var updateCheckedAt = 0L
@@ -70,7 +71,7 @@ class MainActivity : ComponentActivity(), HomeActions {
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
 
-        setContent { HomeScreen(prefs, resumeTick, packageTick, resumed, update, this) }
+        setContent { HomeScreen(prefs, resumeTick, packageTick, resumed, update, checkingUpdates, this) }
     }
 
     override fun onResume() {
@@ -85,16 +86,33 @@ class MainActivity : ComponentActivity(), HomeActions {
         val now = SystemClock.elapsedRealtime()
         if (updateCheckedAt == 0L || now - updateCheckedAt >= 3_600_000L) {
             updateCheckedAt = now
-            checkForUpdate()
+            checkForUpdate(manual = false)
         }
     }
 
-    private fun checkForUpdate() {
+    /** The check-for-updates button: asks GitHub now, whatever the hourly timer says. */
+    override fun checkForUpdates() {
+        updateCheckedAt = SystemClock.elapsedRealtime()
+        checkForUpdate(manual = true)
+    }
+
+    /** An automatic check stays quiet. A manual one says when everything is up to date, or the check failed. */
+    private fun checkForUpdate(manual: Boolean) {
+        if (checkingUpdates || update?.busy == true) return
+        checkingUpdates = true
         lifecycleScope.launch {
-            val found = withContext(Dispatchers.IO) { runCatching { Updater.available(this@MainActivity) }.getOrDefault(emptyList()) }
-            if (update?.busy != true) setReleases(found)
+            val found = withContext(Dispatchers.IO) { runCatching { Updater.available(this@MainActivity) } }
+            checkingUpdates = false
+            found
+                .onSuccess { list ->
+                    if (update?.busy != true) setReleases(list)
+                    if (manual && list.isEmpty()) toast("Lounge and Cable TV are up to date")
+                }
+                .onFailure { if (manual) toast("Couldn't check for updates. Try again in a minute.") }
         }
     }
+
+    private fun toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_LONG).show()
 
     private fun setReleases(list: List<Updater.Release>) {
         releases = list
