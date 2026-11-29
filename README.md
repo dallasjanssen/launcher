@@ -32,6 +32,8 @@ adb shell settings put secure enabled_accessibility_services com.dallas.lounge/c
 adb shell settings put secure accessibility_enabled 1
 ```
 
+**Don't force-stop Lounge** (`am force-stop`, or Force stop in App info). Android switches off a force-stopped app's accessibility service, so Home goes back to Google's screen until you run the two `settings put` lines above again.
+
 The release build is minified, which makes Compose start several times faster than a debug build, and it is signed with the local debug key so it can be sideloaded.
 
 ## Remove
