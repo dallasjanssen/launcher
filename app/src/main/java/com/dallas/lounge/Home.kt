@@ -77,6 +77,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -143,8 +144,15 @@ fun HomeScreen(
     }
     LaunchedEffect(favoritesTick, resumed) {
         if (!resumed) return@LaunchedEffect
+        // Each row loads on its own, so a slow answer for one (a Jellyfin server that's down, say)
+        // never holds up the other.
+        launch {
+            while (true) {
+                favorites = withContext(Dispatchers.IO) { loadFavorites(context) }
+                delay(60_000 - System.currentTimeMillis() % 60_000)
+            }
+        }
         while (true) {
-            favorites = withContext(Dispatchers.IO) { loadFavorites(context) }
             resumeItems = withContext(Dispatchers.IO) { loadContinue(context) }
             delay(60_000 - System.currentTimeMillis() % 60_000)
         }
