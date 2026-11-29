@@ -42,6 +42,18 @@ class HomeButtonService : AccessibilityService() {
     override fun onInterrupt() {}
 
     /**
+     * Installing an update closes Lounge, which leaves Google's home screen showing. When the service
+     * comes back on a newer version, put Lounge back on screen. The first run after install doesn't count.
+     */
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        val prefs = AppPrefs(this)
+        val previous = prefs.lastRunVersion
+        prefs.lastRunVersion = BuildConfig.VERSION_CODE
+        if (previous in 1 until BuildConfig.VERSION_CODE) openLounge()
+    }
+
+    /**
      * True once per power-on, and again if Google's home screen covers Cable TV within the first
      * 30 seconds after that, which it can do while the system finishes starting.
      */

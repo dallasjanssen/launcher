@@ -82,6 +82,11 @@ class AppPrefs(context: Context) {
         get() = prefs.getInt("lastBoot", -2)
         set(value) = prefs.edit().putInt("lastBoot", value).apply()
 
+    /** The versionCode the Home-button service last ran as, to notice that Lounge just updated. */
+    var lastRunVersion: Int
+        get() = prefs.getInt("lastRunVersion", 0)
+        set(value) = prefs.edit().putInt("lastRunVersion", value).apply()
+
     /** Saved order first; apps installed since then go after it, alphabetically. */
     fun sort(apps: List<AppEntry>): List<AppEntry> {
         val rank = order.withIndex().associate { (i, p) -> p to i }
