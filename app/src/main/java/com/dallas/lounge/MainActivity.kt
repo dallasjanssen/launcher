@@ -104,7 +104,7 @@ class MainActivity : ComponentActivity(), HomeActions {
             val result = withContext(Dispatchers.IO) { runCatching { Updater.download(this@MainActivity, target) } }
             result
                 .mapCatching { Updater.install(this@MainActivity, it) }
-                .onSuccess { update = UpdateState(target.versionCode) }
+                .onSuccess { update = UpdateState(target.versionCode, "Installing") }
                 .onFailure { update = UpdateState(target.versionCode, "Didn't work, try again") }
         }
     }

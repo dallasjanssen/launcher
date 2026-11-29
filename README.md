@@ -24,8 +24,9 @@ Its config only subscribes to window changes from Google's launcher package.
 
 Every push to `main` builds a signed release and publishes it as `build-<run number>` on this repo's
 Releases. Each time Lounge comes on screen (at most once an hour) it checks for a newer build and shows
-**Update Lounge** next to Settings. OK downloads it and opens Android's installer to confirm. Updates
-keep the Home-button service on.
+**Update Lounge** next to Settings. OK downloads it and installs it through a PackageInstaller session
+that names Lounge as the installing store, so Android doesn't apply side-loaded "restricted settings",
+which would switch off the Home-button service. Android still shows a confirmation when it requires one.
 
 Release signing reads `LOUNGE_KEYSTORE_PATH`, `LOUNGE_KEYSTORE_PASSWORD`, `LOUNGE_KEY_ALIAS` and
 `LOUNGE_KEY_PASSWORD` from the environment or Gradle properties (repo secrets in CI). Without them a

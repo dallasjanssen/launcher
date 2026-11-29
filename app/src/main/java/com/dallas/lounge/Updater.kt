@@ -1,9 +1,10 @@
 package com.dallas.lounge
 
-import android.content.ActivityNotFoundException
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import androidx.core.content.FileProvider
+import android.content.pm.PackageInstaller
+import android.os.Build
 import org.json.JSONArray
 import java.io.File
 import java.net.HttpURLConnection
@@ -11,8 +12,7 @@ import java.net.URL
 
 /**
  * Checks the public GitHub repo for a newer Lounge and installs it, the same way Cable TV updates.
- * Each release is tagged build-<number>, where the number is the versionCode. Android asks the
- * viewer to confirm every install.
+ * Each release is tagged build-<number>, where the number is the versionCode.
  */
 object Updater {
     private const val REPO = "dallasjanssen/launcher"
@@ -84,16 +84,37 @@ object Updater {
         return file
     }
 
-    /** Hands the APK to the system installer. The viewer confirms on screen. */
+    /**
+     * Installs the APK through a PackageInstaller session that names Lounge as a store, as the TV's
+     * owner chose. Handing the file to the installer screen instead marks the update as a downloaded
+     * file, and Android then applies "restricted settings", which switches off Lounge's Home-button
+     * accessibility service. Once Lounge has installed itself this way it is the installer of record,
+     * and Android 12+ may let it update without asking; when Android does ask, [InstallResultReceiver]
+     * shows the confirmation.
+     */
     fun install(context: Context, apk: File) {
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apk)
-        val intent = Intent(Intent.ACTION_VIEW)
-            .setDataAndType(uri, "application/vnd.android.package-archive")
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        val installer = context.packageManager.packageInstaller
+        val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+            setAppPackageName(context.packageName)
+            setSize(apk.length())
+            if (Build.VERSION.SDK_INT >= 33) setPackageSource(PackageInstaller.PACKAGE_SOURCE_STORE)
+            if (Build.VERSION.SDK_INT >= 31) setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+        }
+        val sessionId = installer.createSession(params)
         try {
-            context.startActivity(intent)
-        } catch (e: ActivityNotFoundException) {
-            error("This TV has no installer that can open the update.")
+            installer.openSession(sessionId).use { session ->
+                session.openWrite("lounge.apk", 0, apk.length()).use { out ->
+                    apk.inputStream().use { it.copyTo(out) }
+                    session.fsync(out)
+                }
+                val result = Intent(context, InstallResultReceiver::class.java).setPackage(context.packageName)
+                val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+                    (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
+                session.commit(PendingIntent.getBroadcast(context, sessionId, result, flags).intentSender)
+            }
+        } catch (e: Exception) {
+            runCatching { installer.abandonSession(sessionId) }
+            throw e
         }
     }
 
