@@ -1,6 +1,7 @@
 package com.dallas.lounge
 
 import android.database.ContentObserver
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.text.format.DateFormat
@@ -86,13 +87,15 @@ interface HomeActions {
     fun watchLive()
     fun openCableTv()
     fun watchChannel(channel: FavoriteChannel)
+    fun resume(item: ContinueItem)
     fun openSettings()
     fun openAppInfo(pkg: String)
+    fun installUpdate()
 }
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-fun HomeScreen(prefs: AppPrefs, resumeTick: Int, packageTick: Int, resumed: Boolean, actions: HomeActions) {
+fun HomeScreen(prefs: AppPrefs, resumeTick: Int, packageTick: Int, resumed: Boolean, update: UpdateState?, actions: HomeActions) {
     val context = LocalContext.current
     val scroll = rememberScrollState()
     var apps by remember { mutableStateOf<List<AppEntry>>(emptyList()) }
@@ -114,21 +117,24 @@ fun HomeScreen(prefs: AppPrefs, resumeTick: Int, packageTick: Int, resumed: Bool
         android.util.Log.i("Lounge", "Loaded ${apps.size} apps in ${System.currentTimeMillis() - started} ms")
     }
 
-    // Cable TV's favorites: read again when Cable TV says they changed, and each minute while Lounge is
-    // on screen so what's-on and the progress bars stay current. Nothing runs while another app is open.
+    // Cable TV's favorites and Jellyfin's Continue Watching: read again when Cable TV says either changed,
+    // and each minute while Lounge is on screen so what's-on and the progress bars stay current. Nothing
+    // runs while another app is open.
     var favorites by remember { mutableStateOf<List<FavoriteChannel>>(emptyList()) }
+    var resumeItems by remember { mutableStateOf<List<ContinueItem>>(emptyList()) }
     var favoritesTick by remember { mutableIntStateOf(0) }
     DisposableEffect(Unit) {
         val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
             override fun onChange(selfChange: Boolean) { favoritesTick++ }
         }
-        runCatching { context.contentResolver.registerContentObserver(FAVORITES_URI, true, observer) }
+        runCatching { context.contentResolver.registerContentObserver(Uri.parse("content://com.dallas.cabletv.favorites"), true, observer) }
         onDispose { context.contentResolver.unregisterContentObserver(observer) }
     }
     LaunchedEffect(favoritesTick, resumed) {
         if (!resumed) return@LaunchedEffect
         while (true) {
             favorites = withContext(Dispatchers.IO) { loadFavorites(context) }
+            resumeItems = withContext(Dispatchers.IO) { loadContinue(context) }
             delay(60_000 - System.currentTimeMillis() % 60_000)
         }
     }
@@ -178,6 +184,7 @@ fun HomeScreen(prefs: AppPrefs, resumeTick: Int, packageTick: Int, resumed: Bool
     val liveFocus = remember { FocusRequester() }
     val tileFocus = remember { mutableMapOf<String, FocusRequester>() }
     val firstChannelFocus = remember { FocusRequester() }
+    val firstResumeFocus = remember { FocusRequester() }
 
     // Every return to Home puts focus back on Live TV. The window has to have focus first, and on a
     // cold start the card may not be laid out yet, so keep asking until it takes.
@@ -216,6 +223,10 @@ fun HomeScreen(prefs: AppPrefs, resumeTick: Int, packageTick: Int, resumed: Bool
         ) {
             Row(Modifier.padding(horizontal = Gutter), verticalAlignment = Alignment.Top) {
                 Clock(Modifier.weight(1f))
+                if (update != null) {
+                    UpdatePill(update, onClick = actions::installUpdate)
+                    Spacer(Modifier.width(12.dp))
+                }
                 RoundButton(Icons.Outlined.Settings, "Settings", onClick = actions::openSettings)
             }
 
@@ -248,6 +259,29 @@ fun HomeScreen(prefs: AppPrefs, resumeTick: Int, packageTick: Int, resumed: Bool
                             ch,
                             modifier = if (i == 0) Modifier.focusRequester(firstChannelFocus) else Modifier,
                             onClick = { actions.watchChannel(ch) },
+                        )
+                    }
+                }
+            }
+
+            if (resumeItems.isNotEmpty()) {
+                Spacer(Modifier.height(22.dp))
+                Text("CONTINUE WATCHING", style = Type.Section, color = Ink.Text3, modifier = Modifier.padding(horizontal = Gutter))
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .focusProperties { enter = { firstResumeFocus } }
+                        .focusGroup()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = Gutter),
+                    horizontalArrangement = Arrangement.spacedBy(18.dp),
+                ) {
+                    resumeItems.forEachIndexed { i, item ->
+                        ResumeCard(
+                            item,
+                            modifier = if (i == 0) Modifier.focusRequester(firstResumeFocus) else Modifier,
+                            onClick = { actions.resume(item) },
                         )
                     }
                 }
@@ -897,5 +931,84 @@ private fun ChannelCard(ch: FavoriteChannel, modifier: Modifier = Modifier, onCl
             style = Type.Label, color = Ink.Text2, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.alpha(labelAlpha).padding(horizontal = 4.dp),
         )
+    }
+}
+
+/* ---------------------------------------------------------------- continue watching */
+
+private val ResumeW = 232.dp
+private val ResumeH = 130.5.dp
+
+/** A Jellyfin title to resume: its picture, title, episode, and how far through it you are. */
+@Composable
+private fun ResumeCard(item: ContinueItem, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val context = LocalContext.current
+    var focused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(if (focused) 1.07f else 1f, tween(160), label = "scale")
+    val labelAlpha by animateFloatAsState(if (focused) 1f else 0f, tween(160), label = "label")
+    val shape = RoundedCornerShape(14.dp)
+
+    var picture by remember(item.image) { mutableStateOf(item.image?.let { Logos.cached(it) }) }
+    LaunchedEffect(item.image) {
+        val url = item.image ?: return@LaunchedEffect
+        if (picture == null) picture = withContext(Dispatchers.IO) { Logos.load(context, url) }
+    }
+
+    Column(Modifier.width(ResumeW), horizontalAlignment = Alignment.CenterHorizontally) {
+        Spacer(Modifier.height(8.dp))
+        Box(
+            modifier
+                .size(ResumeW, ResumeH)
+                .scale(scale)
+                .shadow(if (focused) 18.dp else 2.dp, shape)
+                .clip(shape)
+                .background(Brush.linearGradient(listOf(Color(0xFF2A1D4E), Ink.Surface2)))
+                .border(if (focused) 3.dp else 0.dp, if (focused) Ink.Focus else Color.Transparent, shape)
+                .focusAmount { focused = it }
+                .remoteClick(onClick),
+        ) {
+            picture?.let { Image(it, item.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
+            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.35f to Color.Transparent, 1f to Color(0xE6090B10))))
+            Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 10.dp)) {
+                Text(item.title, style = Type.Label, color = Ink.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (item.subtitle.isNotBlank()) {
+                    Text(item.subtitle, style = Type.Body, color = Ink.Text2, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Spacer(Modifier.height(6.dp))
+                Box(Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)).background(Color(0x40FFFFFF))) {
+                    Box(Modifier.fillMaxWidth(item.progress.coerceIn(0.02f, 1f)).fillMaxHeight().background(Ink.Accent))
+                }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Text(
+            item.minutesLeft?.let { "$it min left" } ?: "Resume",
+            style = Type.Label, color = Ink.Text2, maxLines = 1,
+            modifier = Modifier.alpha(labelAlpha),
+        )
+    }
+}
+
+/** "Update Lounge" next to Settings, when GitHub has a newer build. OK downloads and installs it. */
+@Composable
+private fun UpdatePill(update: UpdateState, onClick: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    val bg by animateColorAsState(if (focused) Ink.Focus else Ink.Accent.copy(alpha = 0.18f), tween(140), label = "bg")
+    val fg = if (focused) Ink.Bg else Ink.Accent
+    Row(
+        Modifier
+            .padding(top = 6.dp)
+            .height(46.dp)
+            .clip(RoundedCornerShape(50))
+            .background(bg)
+            .border(1.dp, if (focused) Color.Transparent else Ink.Accent.copy(alpha = 0.5f), RoundedCornerShape(50))
+            .focusAmount { focused = it }
+            .remoteClick(onClick)
+            .padding(horizontal = 18.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(8.dp).background(fg, CircleShape))
+        Spacer(Modifier.width(10.dp))
+        Text(update.status ?: "Update Lounge", style = Type.Label, color = fg)
     }
 }

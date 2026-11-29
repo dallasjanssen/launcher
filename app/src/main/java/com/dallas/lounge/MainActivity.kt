@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -17,12 +18,24 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** A newer Lounge on GitHub, and what installing it is doing. Shown as a pill next to Settings. */
+data class UpdateState(val versionCode: Int, val status: String? = null, val busy: Boolean = false)
 
 class MainActivity : ComponentActivity(), HomeActions {
     private lateinit var prefs: AppPrefs
     private var resumeTick by mutableIntStateOf(0)
     private var packageTick by mutableIntStateOf(0)
     private var resumed by mutableStateOf(false)
+    private var update by mutableStateOf<UpdateState?>(null)
+    private var release: Updater.Release? = null
+    private var updateCheckedAt = 0L
+    // The build waiting for the install permission; the install carries on when the viewer comes back.
+    private var pendingInstall = false
 
     private val packageReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) { packageTick++ }
@@ -47,13 +60,53 @@ class MainActivity : ComponentActivity(), HomeActions {
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
 
-        setContent { HomeScreen(prefs, resumeTick, packageTick, resumed, this) }
+        setContent { HomeScreen(prefs, resumeTick, packageTick, resumed, update, this) }
     }
 
     override fun onResume() {
         super.onResume()
         resumed = true
         resumeTick++
+        if (pendingInstall && packageManager.canRequestPackageInstalls()) {
+            pendingInstall = false
+            installUpdate()
+        }
+        // Each time Lounge comes on screen, at most once an hour, it looks for a new build.
+        val now = SystemClock.elapsedRealtime()
+        if (updateCheckedAt == 0L || now - updateCheckedAt >= 3_600_000L) {
+            updateCheckedAt = now
+            checkForUpdate()
+        }
+    }
+
+    private fun checkForUpdate() {
+        lifecycleScope.launch {
+            val found = withContext(Dispatchers.IO) { runCatching { Updater.latest(BuildConfig.VERSION_CODE) }.getOrNull() }
+            if (found != null && update?.busy != true) {
+                release = found
+                update = UpdateState(found.versionCode)
+            }
+        }
+    }
+
+    /** Downloads the newer build and opens the system installer. Android asks the viewer to confirm. */
+    override fun installUpdate() {
+        val target = release ?: return
+        if (update?.busy == true) return
+        if (!packageManager.canRequestPackageInstalls()) {
+            pendingInstall = true
+            update = UpdateState(target.versionCode, "Allow installs on the next screen")
+            start(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+            return
+        }
+        update = UpdateState(target.versionCode, "Downloading", busy = true)
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching { Updater.download(this@MainActivity, target) } }
+            result
+                .mapCatching { Updater.install(this@MainActivity, it) }
+                .onSuccess { update = UpdateState(target.versionCode) }
+                .onFailure { update = UpdateState(target.versionCode, "Didn't work, try again") }
+        }
     }
 
     override fun onPause() {
@@ -93,6 +146,9 @@ class MainActivity : ComponentActivity(), HomeActions {
 
     override fun watchChannel(channel: FavoriteChannel) =
         start(Intent(Intent.ACTION_VIEW, channel.tuneUri()).setPackage(CABLE_TV))
+
+    override fun resume(item: ContinueItem) =
+        start(Intent(Intent.ACTION_VIEW, item.openUri()).setPackage(CABLE_TV))
 
     override fun openSettings() = start(Intent(Settings.ACTION_SETTINGS))
 

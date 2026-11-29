@@ -17,6 +17,46 @@ import java.security.MessageDigest
 /** Cable TV shares the active profile's favorites here. */
 val FAVORITES_URI: Uri = Uri.parse("content://com.dallas.cabletv.favorites/channels")
 
+/** Jellyfin's Continue Watching, shared by Cable TV. */
+val CONTINUE_URI: Uri = Uri.parse("content://com.dallas.cabletv.favorites/continue")
+
+/** A Jellyfin title to resume. [image] is a content:// address Cable TV serves, never a Jellyfin one. */
+data class ContinueItem(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val progress: Float,
+    val minutesLeft: Int?,
+    val image: String?,
+) {
+    fun openUri(): Uri = Uri.parse("cabletv://jellyfin/" + URLEncoder.encode(id, "UTF-8"))
+}
+
+/** Reads Continue Watching from Cable TV. Empty when Jellyfin isn't set up there. Call off the main thread. */
+fun loadContinue(context: Context): List<ContinueItem> = try {
+    context.contentResolver.query(CONTINUE_URI, null, null, null, null)?.use { c ->
+        fun str(col: String) = c.getColumnIndex(col).takeIf { it >= 0 && !c.isNull(it) }?.let { c.getString(it) }
+        buildList {
+            while (c.moveToNext()) {
+                val id = str("id") ?: continue
+                add(
+                    ContinueItem(
+                        id = id,
+                        title = str("title").orEmpty(),
+                        subtitle = str("subtitle").orEmpty(),
+                        progress = str("progress")?.toFloatOrNull() ?: 0f,
+                        minutesLeft = str("minutes_left")?.toIntOrNull(),
+                        image = str("image"),
+                    )
+                )
+            }
+        }
+    } ?: emptyList()
+} catch (e: Exception) {
+    Log.w("Lounge", "Couldn't read Continue Watching", e)
+    emptyList()
+}
+
 /** One favorite channel, with what is on now from Cable TV's saved guide. */
 data class FavoriteChannel(
     val id: String,
@@ -80,6 +120,11 @@ object Logos {
     /** Call off the main thread. Null when the logo can't be fetched or read. */
     fun load(context: Context, url: String): ImageBitmap? {
         memory.get(url)?.let { return it }
+        // Cable TV serves its pictures itself and keeps its own copies, so these are only kept in memory.
+        if (url.startsWith("content://")) {
+            val bytes = runCatching { context.contentResolver.openInputStream(Uri.parse(url))?.use { it.readBytes() } }.getOrNull()
+            return bytes?.let { decode(it, 640) }?.asImageBitmap()?.also { memory.put(url, it) }
+        }
         val file = File(File(context.cacheDir, "logos").apply { mkdirs() }, sha1(url))
         val bitmap = (if (file.exists()) decode(file.readBytes()) else null)
             ?: download(url)?.let { bytes -> decode(bytes)?.also { runCatching { file.writeBytes(bytes) } } }
@@ -99,12 +144,12 @@ object Logos {
         }
     }.getOrNull()
 
-    private fun decode(bytes: ByteArray): Bitmap? {
+    private fun decode(bytes: ByteArray, maxWidth: Int = 320): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         if (bounds.outWidth <= 0) return null
         var sample = 1
-        while (bounds.outWidth / (sample * 2) >= 320) sample *= 2
+        while (bounds.outWidth / (sample * 2) >= maxWidth) sample *= 2
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
     }
 

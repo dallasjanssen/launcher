@@ -12,12 +12,34 @@ android {
         applicationId = "com.dallas.lounge"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
+        // CI passes -PversionCode=<run number>, which is also the build-<number> release tag the
+        // in-app updater compares against. Local builds stay at 1, so they never look newer.
+        versionCode = (project.findProperty("versionCode") as? String)?.toIntOrNull() ?: 1
         versionName = "1.0"
+    }
+
+    // Release signing reads LOUNGE_KEYSTORE_PATH, LOUNGE_KEYSTORE_PASSWORD, LOUNGE_KEY_ALIAS and
+    // LOUNGE_KEY_PASSWORD from environment variables or Gradle properties (~/.gradle/gradle.properties
+    // on the Mac, repo secrets in CI), so the key never lives in the repository. Without them the
+    // release build falls back to the local debug key, which can't update an installed release.
+    signingConfigs {
+        create("release") {
+            fun setting(name: String): String? =
+                (System.getenv(name) ?: providers.gradleProperty(name).orNull)?.takeIf { it.isNotBlank() }
+
+            val path = setting("LOUNGE_KEYSTORE_PATH")
+            if (path != null) {
+                storeFile = file(path)
+                storePassword = setting("LOUNGE_KEYSTORE_PASSWORD")
+                keyAlias = setting("LOUNGE_KEY_ALIAS")
+                keyPassword = setting("LOUNGE_KEY_PASSWORD")
+            }
+        }
     }
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     compileOptions {
@@ -32,11 +54,11 @@ android {
     buildTypes {
         release {
             // Shrunk and optimized, which makes Compose start several times faster than a debug build.
-            // Signed with the local debug key so it can be sideloaded with adb.
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
-            signingConfig = signingConfigs.getByName("debug")
+            val release = signingConfigs.getByName("release")
+            signingConfig = if (release.storeFile != null) release else signingConfigs.getByName("debug")
         }
     }
 }
