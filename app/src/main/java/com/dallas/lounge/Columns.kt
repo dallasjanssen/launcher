@@ -1,0 +1,23 @@
+package com.dallas.lounge
+
+// Column names come from the contract. The order is part of it, and a unit test pins these positions.
+internal val COL_ID = Contract.CHANNEL_COLUMNS[0]
+internal val COL_NUMBER = Contract.CHANNEL_COLUMNS[1]
+internal val COL_NAME = Contract.CHANNEL_COLUMNS[2]
+internal val COL_LOGO = Contract.CHANNEL_COLUMNS[3]
+internal val COL_NOW_TITLE = Contract.CHANNEL_COLUMNS[4]
+internal val COL_NOW_START = Contract.CHANNEL_COLUMNS[5]
+internal val COL_NOW_END = Contract.CHANNEL_COLUMNS[6]
+internal val COL_NEXT_TITLE = Contract.CHANNEL_COLUMNS[7]
+internal val COL_C_ID = Contract.CONTINUE_COLUMNS[0]
+internal val COL_C_TITLE = Contract.CONTINUE_COLUMNS[1]
+internal val COL_C_SUBTITLE = Contract.CONTINUE_COLUMNS[2]
+internal val COL_C_PROGRESS = Contract.CONTINUE_COLUMNS[3]
+internal val COL_C_MINUTES_LEFT = Contract.CONTINUE_COLUMNS[4]
+internal val COL_C_IMAGE = Contract.CONTINUE_COLUMNS[5]
+internal val COL_M_CONTRACT = Contract.META_COLUMNS[0]
+internal val COL_M_BUILD = Contract.META_COLUMNS[1]
+internal val COL_M_FEATURES = Contract.META_COLUMNS[2]
+internal val COL_M_BUSY = Contract.META_COLUMNS[3]
+internal val COL_M_UPDATED_AT = Contract.META_COLUMNS[4]
+internal val COL_M_PROFILE = Contract.META_COLUMNS[5]

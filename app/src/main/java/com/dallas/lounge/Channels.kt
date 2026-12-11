@@ -11,17 +11,51 @@ import androidx.compose.ui.graphics.asImageBitmap
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
-import java.net.URLEncoder
 import java.security.MessageDigest
 
 /** Cable TV shares the active profile's favorites here. */
-val FAVORITES_URI: Uri = Uri.parse("content://com.dallas.cabletv.favorites/channels")
+val FAVORITES_URI: Uri = providerUri(Contract.PATH_CHANNELS)
 
 /** The channel last watched in Cable TV, which is where Watch Live TV goes. */
-val LAST_CHANNEL_URI: Uri = Uri.parse("content://com.dallas.cabletv.favorites/last")
+val LAST_CHANNEL_URI: Uri = providerUri(Contract.PATH_LAST)
 
 /** Jellyfin's Continue Watching, shared by Cable TV. */
-val CONTINUE_URI: Uri = Uri.parse("content://com.dallas.cabletv.favorites/continue")
+val CONTINUE_URI: Uri = providerUri(Contract.PATH_CONTINUE)
+
+/** Cable TV's version and feature list (contract v2). Older Cable TV builds don't have it. */
+val META_URI: Uri = providerUri(Contract.PATH_META)
+
+/** Every path Cable TV serves, for the change observer. */
+val PROVIDER_URI: Uri = Uri.parse("content://" + Contract.AUTHORITY)
+
+private fun providerUri(path: String): Uri = Uri.parse("content://" + Contract.AUTHORITY + "/" + path)
+
+/**
+ * Reads /meta. Null when Cable TV is missing, predates contract v2, or the read fails, which sends
+ * [decideReads] to the versionCode fallback. Call off the main thread.
+ */
+fun loadMeta(context: Context): Meta? = try {
+    context.contentResolver.query(META_URI, null, null, null, null)?.use { c ->
+        fun str(col: String) = c.getColumnIndex(col).takeIf { it >= 0 && !c.isNull(it) }?.let { c.getString(it) }
+        fun long(col: String) = str(col)?.toLongOrNull() ?: 0L
+        if (!c.moveToFirst()) null
+        else Meta(
+            contract = long(COL_M_CONTRACT).toInt(),
+            build = long(COL_M_BUILD),
+            features = parseFeatures(str(COL_M_FEATURES)),
+            busy = long(COL_M_BUSY) == 1L,
+            updatedAt = long(COL_M_UPDATED_AT),
+            profile = str(COL_M_PROFILE).orEmpty(),
+        )
+    }
+} catch (e: Exception) {
+    Log.w("Lounge", "Couldn't read Cable TV meta", e)
+    null
+}
+
+/** What to read from Cable TV right now. Call off the main thread. */
+fun readDecision(context: Context): Reads =
+    decideReads(loadMeta(context), Updater.installedVersion(context, Contract.CABLETV_PACKAGE))
 
 /** A Jellyfin title to resume. [image] is a content:// address Cable TV serves, never a Jellyfin one. */
 data class ContinueItem(
@@ -32,7 +66,7 @@ data class ContinueItem(
     val minutesLeft: Int?,
     val image: String?,
 ) {
-    fun openUri(): Uri = Uri.parse("cabletv://jellyfin/" + URLEncoder.encode(id, "UTF-8"))
+    fun openUri(): Uri = Uri.parse(Contract.jellyfinLink(id))
 }
 
 /** Reads Continue Watching from Cable TV. Empty when Jellyfin isn't set up there. Call off the main thread. */
@@ -41,15 +75,15 @@ fun loadContinue(context: Context): List<ContinueItem> = try {
         fun str(col: String) = c.getColumnIndex(col).takeIf { it >= 0 && !c.isNull(it) }?.let { c.getString(it) }
         buildList {
             while (c.moveToNext()) {
-                val id = str("id") ?: continue
+                val id = str(COL_C_ID) ?: continue
                 add(
                     ContinueItem(
                         id = id,
-                        title = str("title").orEmpty(),
-                        subtitle = str("subtitle").orEmpty(),
-                        progress = str("progress")?.toFloatOrNull() ?: 0f,
-                        minutesLeft = str("minutes_left")?.toIntOrNull(),
-                        image = str("image"),
+                        title = str(COL_C_TITLE).orEmpty(),
+                        subtitle = str(COL_C_SUBTITLE).orEmpty(),
+                        progress = str(COL_C_PROGRESS)?.toFloatOrNull() ?: 0f,
+                        minutesLeft = str(COL_C_MINUTES_LEFT)?.toIntOrNull(),
+                        image = str(COL_C_IMAGE),
                     )
                 )
             }
@@ -73,11 +107,11 @@ data class FavoriteChannel(
 ) {
     /** How far through the current programme we are, 0..1, or null when the guide has nothing. */
     fun progress(now: Long = System.currentTimeMillis()): Float? {
-        if (nowTitle == null || nowEnd <= nowStart) return null
-        return ((now - nowStart).toFloat() / (nowEnd - nowStart)).coerceIn(0f, 1f)
+        if (nowTitle == null) return null
+        return programProgress(nowStart, nowEnd, now)
     }
 
-    fun tuneUri(): Uri = Uri.parse("cabletv://channel?id=" + URLEncoder.encode(id, "UTF-8"))
+    fun tuneUri(): Uri = Uri.parse(Contract.channelLink(id))
 }
 
 /**
@@ -95,17 +129,17 @@ private fun loadChannels(context: Context, uri: Uri): List<FavoriteChannel> = tr
         fun long(col: String) = c.getColumnIndex(col).takeIf { it >= 0 && !c.isNull(it) }?.let { c.getLong(it) } ?: 0L
         buildList {
             while (c.moveToNext()) {
-                val id = str("id") ?: continue
+                val id = str(COL_ID) ?: continue
                 add(
                     FavoriteChannel(
                         id = id,
-                        number = long("number").toInt(),
-                        name = str("name").orEmpty(),
-                        logoUrl = str("logo"),
-                        nowTitle = str("now_title"),
-                        nowStart = long("now_start"),
-                        nowEnd = long("now_end"),
-                        nextTitle = str("next_title"),
+                        number = long(COL_NUMBER).toInt(),
+                        name = str(COL_NAME).orEmpty(),
+                        logoUrl = str(COL_LOGO),
+                        nowTitle = str(COL_NOW_TITLE),
+                        nowStart = long(COL_NOW_START),
+                        nowEnd = long(COL_NOW_END),
+                        nextTitle = str(COL_NEXT_TITLE),
                     )
                 )
             }

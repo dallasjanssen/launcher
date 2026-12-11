@@ -39,6 +39,9 @@ jobs:
       - name: Make the wrapper executable
         run: chmod +x gradlew
 
+      - name: Unit tests
+        run: ./gradlew --no-daemon testDebugUnitTest
+
       - name: Decode release keystore
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:

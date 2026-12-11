@@ -1,7 +1,6 @@
 package com.dallas.lounge
 
 import android.database.ContentObserver
-import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.text.format.DateFormat
@@ -76,6 +75,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.platform.LocalContext
@@ -137,39 +137,47 @@ fun HomeScreen(
         android.util.Log.i("Lounge", "Loaded ${apps.size} apps in ${System.currentTimeMillis() - started} ms")
     }
 
-    // Cable TV's favorites and Jellyfin's Continue Watching: read again when Cable TV says either changed,
-    // and each minute while Lounge is on screen so what's-on and the progress bars stay current. Nothing
-    // runs while another app is open.
+    // Cable TV's favorites and Jellyfin's Continue Watching. No polling: they are read again when Cable TV
+    // says something changed, when Lounge comes back on screen, and just after the earliest programme on
+    // the visible rows ends. Progress bars are worked out here from the programme times, so they move
+    // without asking Cable TV anything. Nothing runs while another app is open.
     var favorites by remember { mutableStateOf<List<FavoriteChannel>>(emptyList()) }
     var resumeItems by remember { mutableStateOf<List<ContinueItem>>(emptyList()) }
     var lastChannel by remember { mutableStateOf<FavoriteChannel?>(null) }
+    var promptCableTvUpdate by remember { mutableStateOf(false) }
     var favoritesTick by remember { mutableIntStateOf(0) }
     DisposableEffect(Unit) {
         val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
             override fun onChange(selfChange: Boolean) { favoritesTick++ }
         }
-        runCatching { context.contentResolver.registerContentObserver(Uri.parse("content://com.dallas.cabletv.favorites"), true, observer) }
+        runCatching { context.contentResolver.registerContentObserver(PROVIDER_URI, true, observer) }
         onDispose { context.contentResolver.unregisterContentObserver(observer) }
     }
     LaunchedEffect(favoritesTick, resumed) {
         if (!resumed) return@LaunchedEffect
-        // Each row loads on its own, so a slow answer for one (a Jellyfin server that's down, say)
-        // never holds up the other.
-        launch {
-            while (true) {
-                lastChannel = withContext(Dispatchers.IO) { loadLastChannel(context) }
-                delay(60_000 - System.currentTimeMillis() % 60_000)
-            }
-        }
-        launch {
-            while (true) {
-                favorites = withContext(Dispatchers.IO) { loadFavorites(context) }
-                delay(60_000 - System.currentTimeMillis() % 60_000)
-            }
-        }
+        // What Cable TV can serve is decided first (a local read), then each row loads on its own, so a
+        // slow answer for one (a Jellyfin server that's down, say) never holds up the other.
+        val reads = withContext(Dispatchers.IO) { readDecision(context) }
+        promptCableTvUpdate = reads.promptUpdateCableTv
+        launch { lastChannel = if (reads.last) withContext(Dispatchers.IO) { loadLastChannel(context) } else null }
+        launch { favorites = if (reads.channels) withContext(Dispatchers.IO) { loadFavorites(context) } else emptyList() }
+        launch { resumeItems = if (reads.cont) withContext(Dispatchers.IO) { loadContinue(context) } else emptyList() }
+    }
+    // One timer, set for the earliest programme end among the visible rows (plus one second).
+    LaunchedEffect(favorites, lastChannel, resumed) {
+        if (!resumed) return@LaunchedEffect
+        val ends = favorites.map { it.nowEnd } + listOfNotNull(lastChannel?.nowEnd)
+        val wait = millisUntilNextRefresh(ends, System.currentTimeMillis()) ?: return@LaunchedEffect
+        delay(wait)
+        favoritesTick++
+    }
+    // The clock the progress bars read. It only changes the bars, never touches the provider.
+    var progressNow by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(resumed) {
+        if (!resumed) return@LaunchedEffect
         while (true) {
-            resumeItems = withContext(Dispatchers.IO) { loadContinue(context) }
-            delay(60_000 - System.currentTimeMillis() % 60_000)
+            progressNow = System.currentTimeMillis()
+            delay(20_000)
         }
     }
 
@@ -221,15 +229,20 @@ fun HomeScreen(
     val firstResumeFocus = remember { FocusRequester() }
 
     // Every return to Home puts focus back on Live TV. The window has to have focus first, and on a
-    // cold start the card may not be laid out yet, so keep asking until it takes.
+    // cold start the card may not be laid out yet. Wait for two frames (the first layout), ask once, then
+    // keep a bounded safety net: at most 10 more asks, one per frame plus 50 ms, until the card has focus.
+    // That is at most about a second, where it used to be 40 asks over two seconds.
     val windowFocused = LocalWindowInfo.current.isWindowFocused
     var liveFocused by remember { mutableStateOf(false) }
     LaunchedEffect(resumeTick, windowFocused) {
         if (!windowFocused) return@LaunchedEffect
-        repeat(40) {
+        withFrameNanos { }
+        withFrameNanos { }
+        repeat(11) {
+            if (liveFocused) return@LaunchedEffect
             runCatching { liveFocus.requestFocus() }
             delay(50)
-            if (liveFocused) return@LaunchedEffect
+            withFrameNanos { }
         }
     }
     // Puts focus back on an app after the menu closes or the app changes place. A tile that moves can be
@@ -266,6 +279,10 @@ fun HomeScreen(
                     if (update != null) {
                         UpdatePill(update, onClick = actions::installUpdate)
                         Spacer(Modifier.width(12.dp))
+                    } else if (promptCableTvUpdate) {
+                        // This Cable TV is too old to share anything; a check finds the newer build.
+                        UpdatePill(UpdateState("Update Cable TV"), onClick = actions::checkForUpdates)
+                        Spacer(Modifier.width(12.dp))
                     }
                     RoundButton(Icons.Outlined.Refresh, "Check for updates", spinning = checkingUpdates, onClick = actions::checkForUpdates)
                     Spacer(Modifier.width(12.dp))
@@ -277,6 +294,7 @@ fun HomeScreen(
                 Row(Modifier.padding(horizontal = Gutter).fillMaxWidth().height(104.dp), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
                     LiveCard(
                         lastChannel,
+                        { progressNow },
                         Modifier.weight(1.6f).fillMaxHeight().focusRequester(liveFocus).onFocusChanged { liveFocused = it.hasFocus },
                         onClick = actions::watchLive,
                     )
@@ -379,6 +397,7 @@ fun HomeScreen(
                         favorites.forEachIndexed { i, ch ->
                             ChannelCard(
                                 ch,
+                                nowMs = { progressNow },
                                 modifier = if (i == 0) Modifier.focusRequester(firstChannelFocus) else Modifier,
                                 onClick = { actions.watchChannel(ch) },
                             )
@@ -569,7 +588,7 @@ private fun Modifier.focusAmount(onChange: (Boolean) -> Unit): Modifier = onFocu
  * in it is and what's next, with the channel's logo on the right.
  */
 @Composable
-private fun LiveCard(channel: FavoriteChannel?, modifier: Modifier, onClick: () -> Unit) {
+private fun LiveCard(channel: FavoriteChannel?, nowMs: () -> Long, modifier: Modifier, onClick: () -> Unit) {
     val context = LocalContext.current
     var focused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(if (focused) 1.035f else 1f, tween(180), label = "scale")
@@ -631,7 +650,7 @@ private fun LiveCard(channel: FavoriteChannel?, modifier: Modifier, onClick: () 
                 }
             }
         } else {
-            val progress = channel.progress()
+            val progress = channel.progress(nowMs())
             Column(Modifier.align(Alignment.CenterStart).fillMaxWidth().padding(start = 22.dp, end = 134.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     LiveBadge()
@@ -781,6 +800,16 @@ private fun AppTile(
     onFocused: (Boolean) -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
+    // Art is decoded only while the tile is on or near the screen, and dropped again when it is far away,
+    // so a long row of apps never holds all its bitmaps at once. Null means still loading.
+    val context = LocalContext.current
+    val screenWidth = context.resources.displayMetrics.widthPixels
+    var nearScreen by remember { mutableStateOf(false) }
+    var art by remember(app.packageName) { mutableStateOf(AppArtCache.cached(app)) }
+    LaunchedEffect(app.packageName, nearScreen) {
+        if (!nearScreen) art = null
+        else if (art == null) art = AppArtCache.load(context, app)
+    }
     val scale by animateFloatAsState(if (moving) 1.12f else if (focused) 1.09f else 1f, tween(160), label = "scale")
     val labelAlpha by animateFloatAsState(if (focused || moving) 1f else 0f, tween(160), label = "label")
     val fade by animateFloatAsState(if (faded) 0.45f else 1f, tween(200), label = "fade")
@@ -808,7 +837,12 @@ private fun AppTile(
     }
 
     Column(
-        Modifier.width(TileW).alpha(fade).bringIntoViewRequester(bring),
+        Modifier.width(TileW).alpha(fade).bringIntoViewRequester(bring).onGloballyPositioned {
+            val b = it.positionInWindow()
+            val margin = 900f
+            val near = b.x + it.size.width.toFloat() > -margin && b.x < screenWidth.toFloat() + margin
+            if (near != nearScreen) nearScreen = near
+        },
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Spacer(Modifier.height(8.dp))
@@ -830,10 +864,13 @@ private fun AppTile(
                 .remoteClick(onClick, onMenu),
             contentAlignment = Alignment.Center,
         ) {
+            val loaded = art
             when {
-                app.banner != null -> Image(app.banner, app.label, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                app.icon != null -> Row(Modifier.padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Image(app.icon, null, modifier = Modifier.size(44.dp))
+                // Placeholder while the art loads: just the tile's own surface.
+                loaded == null -> Unit
+                loaded.banner != null -> Image(loaded.banner, app.label, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                loaded.icon != null -> Row(Modifier.padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Image(loaded.icon, null, modifier = Modifier.size(44.dp))
                     Spacer(Modifier.width(10.dp))
                     Text(app.label, style = Type.Label, color = Ink.Text, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
@@ -934,6 +971,9 @@ private fun AppMenu(
     BackHandler(onBack = onDismiss)
     val first = remember { FocusRequester() }
     LaunchedEffect(app.packageName) { delay(60); runCatching { first.requestFocus() } }
+    val context = LocalContext.current
+    var art by remember(app.packageName) { mutableStateOf(AppArtCache.cached(app)) }
+    LaunchedEffect(app.packageName) { if (art == null) art = AppArtCache.load(context, app) }
 
     Column(
         Modifier
@@ -947,9 +987,10 @@ private fun AppMenu(
             Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(14.dp)).background(Ink.Surface2),
             contentAlignment = Alignment.Center,
         ) {
+            val loaded = art
             when {
-                app.banner != null -> Image(app.banner, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                app.icon != null -> Image(app.icon, null, modifier = Modifier.size(56.dp))
+                loaded?.banner != null -> Image(loaded.banner, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                loaded?.icon != null -> Image(loaded.icon, null, modifier = Modifier.size(56.dp))
             }
         }
         Spacer(Modifier.height(16.dp))
@@ -994,7 +1035,7 @@ private val ChannelH = 114.dp
 
 /** A favorite channel: its logo, what's on now with a progress bar, and what's next once focused. */
 @Composable
-private fun ChannelCard(ch: FavoriteChannel, modifier: Modifier = Modifier, onClick: () -> Unit) {
+private fun ChannelCard(ch: FavoriteChannel, nowMs: () -> Long, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val context = LocalContext.current
     var focused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(if (focused) 1.08f else 1f, tween(160), label = "scale")
@@ -1006,7 +1047,7 @@ private fun ChannelCard(ch: FavoriteChannel, modifier: Modifier = Modifier, onCl
         val url = ch.logoUrl ?: return@LaunchedEffect
         if (logo == null) logo = withContext(Dispatchers.IO) { Logos.load(context, url) }
     }
-    val progress = ch.progress()
+    val progress = ch.progress(nowMs())
 
     Column(Modifier.width(ChannelW), horizontalAlignment = Alignment.CenterHorizontally) {
         Spacer(Modifier.height(8.dp))
