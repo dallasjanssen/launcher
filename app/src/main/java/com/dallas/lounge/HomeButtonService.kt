@@ -2,6 +2,8 @@ package com.dallas.lounge
 
 import android.accessibilityservice.AccessibilityService
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
@@ -22,6 +24,8 @@ import android.view.accessibility.AccessibilityEvent
  */
 class HomeButtonService : AccessibilityService() {
     private var lastOpen = 0L
+    private val handler = Handler(Looper.getMainLooper())
+    private val retryOpen = Runnable { openLounge() }
     private var bootLaunchAt = 0L
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
@@ -75,7 +79,14 @@ class HomeButtonService : AccessibilityService() {
 
     private fun openLounge() {
         val now = SystemClock.uptimeMillis()
-        if (now - lastOpen < 600) return
+        handler.removeCallbacks(retryOpen)
+        // Google's home screen sometimes reopens itself right after Lounge covers it. Opening again at
+        // once would stack up launches, so wait out the rest of the interval, but never drop the request.
+        val wait = lastOpen + 600 - now
+        if (wait > 0) {
+            handler.postDelayed(retryOpen, wait)
+            return
+        }
         lastOpen = now
         runCatching { startActivity(loungeIntent()) }.onFailure { Log.w(TAG, "Couldn't open Lounge", it) }
     }
@@ -85,6 +96,7 @@ class HomeButtonService : AccessibilityService() {
         val cable = packageManager.getLeanbackLaunchIntentForPackage(CABLE_TV)
             ?: packageManager.getLaunchIntentForPackage(CABLE_TV)
             ?: return openLounge()
+        handler.removeCallbacks(retryOpen)
         lastOpen = SystemClock.uptimeMillis()
         cable.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         runCatching { if (withLounge) startActivities(arrayOf(loungeIntent(), cable)) else startActivity(cable) }

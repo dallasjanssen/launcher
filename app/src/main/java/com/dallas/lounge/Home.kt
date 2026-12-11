@@ -27,11 +27,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -64,11 +67,16 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -80,9 +88,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
-import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 
 /** What the home screen asks the activity to do. */
 interface HomeActions {
@@ -97,7 +105,7 @@ interface HomeActions {
     fun checkForUpdates()
 }
 
-@OptIn(ExperimentalComposeUiApi::class)
+@OptIn(ExperimentalComposeUiApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun HomeScreen(
     prefs: AppPrefs,
@@ -134,6 +142,7 @@ fun HomeScreen(
     // runs while another app is open.
     var favorites by remember { mutableStateOf<List<FavoriteChannel>>(emptyList()) }
     var resumeItems by remember { mutableStateOf<List<ContinueItem>>(emptyList()) }
+    var lastChannel by remember { mutableStateOf<FavoriteChannel?>(null) }
     var favoritesTick by remember { mutableIntStateOf(0) }
     DisposableEffect(Unit) {
         val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
@@ -146,6 +155,12 @@ fun HomeScreen(
         if (!resumed) return@LaunchedEffect
         // Each row loads on its own, so a slow answer for one (a Jellyfin server that's down, say)
         // never holds up the other.
+        launch {
+            while (true) {
+                lastChannel = withContext(Dispatchers.IO) { loadLastChannel(context) }
+                delay(60_000 - System.currentTimeMillis() % 60_000)
+            }
+        }
         launch {
             while (true) {
                 favorites = withContext(Dispatchers.IO) { loadFavorites(context) }
@@ -217,7 +232,6 @@ fun HomeScreen(
             if (liveFocused) return@LaunchedEffect
         }
     }
-    LaunchedEffect(liveFocused) { if (liveFocused) scroll.animateScrollTo(0) }
     // Puts focus back on an app after the menu closes or the app changes place. A tile that moves can be
     // taken out of the row and put back, which drops its focus, so this runs after every step too.
     // The app menu keeps focus through its closing animation and then hands it to the row's first app,
@@ -233,129 +247,149 @@ fun HomeScreen(
     Box(Modifier.fillMaxSize()) {
         Ambient()
 
-        CompositionLocalProvider(LocalBehindMenu provides (menuFor != null)) {
+        // Android TV scrolls every newly focused card to a favourite height, which made the whole page
+        // bounce on each Left or Right. Only the rows (see Section) move the page up and down; sideways
+        // scrolling inside a row keeps the usual behaviour.
+        val sideways = LocalBringIntoViewSpec.current
+        CompositionLocalProvider(LocalBehindMenu provides (menuFor != null), LocalBringIntoViewSpec provides StayPut) {
         Column(
             Modifier
                 .fillMaxSize()
                 .verticalScroll(scroll)
-                .padding(top = 32.dp, bottom = 28.dp)
         ) {
-            Row(Modifier.padding(horizontal = Gutter), verticalAlignment = Alignment.Top) {
-                Clock(Modifier.weight(1f))
-                if (update != null) {
-                    UpdatePill(update, onClick = actions::installUpdate)
+        CompositionLocalProvider(LocalBringIntoViewSpec provides sideways) {
+            Section(scroll, toTop = true) {
+                // A spacer, not padding, so the rows' measured positions include it.
+                Spacer(Modifier.height(20.dp))
+                Row(Modifier.padding(horizontal = Gutter).height(46.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Clock(Modifier.weight(1f))
+                    if (update != null) {
+                        UpdatePill(update, onClick = actions::installUpdate)
+                        Spacer(Modifier.width(12.dp))
+                    }
+                    RoundButton(Icons.Outlined.Refresh, "Check for updates", spinning = checkingUpdates, onClick = actions::checkForUpdates)
                     Spacer(Modifier.width(12.dp))
+                    RoundButton(Icons.Outlined.Settings, "Settings", onClick = actions::openSettings)
                 }
-                RoundButton(Icons.Outlined.Refresh, "Check for updates", spinning = checkingUpdates, onClick = actions::checkForUpdates)
-                Spacer(Modifier.width(12.dp))
-                RoundButton(Icons.Outlined.Settings, "Settings", onClick = actions::openSettings)
+
+                Spacer(Modifier.height(16.dp))
+
+                Row(Modifier.padding(horizontal = Gutter).fillMaxWidth().height(104.dp), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                    LiveCard(
+                        lastChannel,
+                        Modifier.weight(1.6f).fillMaxHeight().focusRequester(liveFocus).onFocusChanged { liveFocused = it.hasFocus },
+                        onClick = actions::watchLive,
+                    )
+                    GuideCard(Modifier.weight(1f).fillMaxHeight(), onClick = actions::openCableTv)
+                }
             }
 
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(SectionGap))
+            // The apps share the first screen with the header, so focusing them scrolls all the way up.
+            Section(scroll, toTop = true) {
+                if (moving == null) {
+                    Text("YOUR APPS", style = Type.Section, color = Ink.Text3, modifier = Modifier.padding(horizontal = Gutter))
+                } else {
+                    Text(
+                        "MOVING  ·  LEFT / RIGHT TO MOVE  ·  OK TO DROP  ·  BACK TO CANCEL",
+                        style = Type.Section, color = Ink.Accent, modifier = Modifier.padding(horizontal = Gutter),
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
 
-            Row(Modifier.padding(horizontal = Gutter).fillMaxWidth().height(164.dp), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                LiveCard(
-                    Modifier.weight(1.6f).fillMaxHeight().focusRequester(liveFocus).onFocusChanged { liveFocused = it.hasFocus },
-                    onClick = actions::watchLive,
-                )
-                GuideCard(Modifier.weight(1f).fillMaxHeight(), onClick = actions::openCableTv)
-            }
-
-            if (favorites.isNotEmpty()) {
-                Spacer(Modifier.height(22.dp))
-                Text("FAVORITE CHANNELS", style = Type.Section, color = Ink.Text3, modifier = Modifier.padding(horizontal = Gutter))
-                Spacer(Modifier.height(4.dp))
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        // Coming down from the cards above (or up from the apps) always lands on the first channel.
-                        .focusProperties { enter = { firstChannelFocus } }
+                        // Entering the apps row always lands on the first app.
+                        .focusProperties {
+                            enter = { shown.firstOrNull()?.let { tileFocus[it.packageName] } ?: FocusRequester.Default }
+                        }
                         .focusGroup()
                         .horizontalScroll(rememberScrollState())
                         .padding(horizontal = Gutter),
                     horizontalArrangement = Arrangement.spacedBy(18.dp),
                 ) {
-                    favorites.forEachIndexed { i, ch ->
-                        ChannelCard(
-                            ch,
-                            modifier = if (i == 0) Modifier.focusRequester(firstChannelFocus) else Modifier,
-                            onClick = { actions.watchChannel(ch) },
-                        )
+                    rowApps.forEachIndexed { index, app ->
+                        // Keyed by app, so the tile being moved keeps its focus as it changes place.
+                        key(app.packageName) {
+                            val isMoving = app.packageName == moving
+                            AppTile(
+                                app = app,
+                                index = index,
+                                dimmed = app.packageName in hidden,
+                                moving = isMoving,
+                                faded = moving != null && !isMoving,
+                                modifier = Modifier.focusRequester(tileFocus.getOrPut(app.packageName) { FocusRequester() }),
+                                onClick = { if (isMoving) dropMove() else if (moving == null) actions.launch(app) },
+                                onMenu = { if (moving == null) menuFor = app },
+                                onStep = ::stepMove,
+                                onFocused = { has ->
+                                    if (has) focusedApp = app.packageName
+                                    else if (focusedApp == app.packageName) focusedApp = null
+                                },
+                            )
+                        }
+                    }
+                    if (hidden.isNotEmpty()) {
+                        HiddenToggle(count = hidden.size, showing = showHidden, onClick = { showHidden = !showHidden })
                     }
                 }
             }
 
             if (resumeItems.isNotEmpty()) {
-                Spacer(Modifier.height(22.dp))
-                Text("CONTINUE WATCHING", style = Type.Section, color = Ink.Text3, modifier = Modifier.padding(horizontal = Gutter))
-                Spacer(Modifier.height(4.dp))
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .focusProperties { enter = { firstResumeFocus } }
-                        .focusGroup()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = Gutter),
-                    horizontalArrangement = Arrangement.spacedBy(18.dp),
-                ) {
-                    resumeItems.forEachIndexed { i, item ->
-                        ResumeCard(
-                            item,
-                            modifier = if (i == 0) Modifier.focusRequester(firstResumeFocus) else Modifier,
-                            onClick = { actions.resume(item) },
-                        )
+                Spacer(Modifier.height(SectionGap))
+                Section(scroll) {
+                    Text("CONTINUE WATCHING", style = Type.Section, color = Ink.Text3, modifier = Modifier.padding(horizontal = Gutter))
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .focusProperties { enter = { firstResumeFocus } }
+                            .focusGroup()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = Gutter),
+                        horizontalArrangement = Arrangement.spacedBy(18.dp),
+                    ) {
+                        resumeItems.forEachIndexed { i, item ->
+                            ResumeCard(
+                                item,
+                                modifier = if (i == 0) Modifier.focusRequester(firstResumeFocus) else Modifier,
+                                onClick = { actions.resume(item) },
+                            )
+                        }
                     }
                 }
             }
 
-            Spacer(Modifier.height(22.dp))
-            if (moving == null) {
-                Text("YOUR APPS", style = Type.Section, color = Ink.Text3, modifier = Modifier.padding(horizontal = Gutter))
-            } else {
-                Text(
-                    "MOVING  ·  LEFT / RIGHT TO MOVE  ·  OK TO DROP  ·  BACK TO CANCEL",
-                    style = Type.Section, color = Ink.Accent, modifier = Modifier.padding(horizontal = Gutter),
-                )
+            if (favorites.isNotEmpty()) {
+                Spacer(Modifier.height(SectionGap))
+                Section(scroll) {
+                    Text("FAVORITE CHANNELS", style = Type.Section, color = Ink.Text3, modifier = Modifier.padding(horizontal = Gutter))
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            // Coming down from the cards above (or up from the apps) always lands on the first channel.
+                            .focusProperties { enter = { firstChannelFocus } }
+                            .focusGroup()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = Gutter),
+                        horizontalArrangement = Arrangement.spacedBy(18.dp),
+                    ) {
+                        favorites.forEachIndexed { i, ch ->
+                            ChannelCard(
+                                ch,
+                                modifier = if (i == 0) Modifier.focusRequester(firstChannelFocus) else Modifier,
+                                onClick = { actions.watchChannel(ch) },
+                            )
+                        }
+                    }
+                }
             }
-            Spacer(Modifier.height(12.dp))
 
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    // Entering the apps row always lands on the first app.
-                    .focusProperties {
-                        enter = { shown.firstOrNull()?.let { tileFocus[it.packageName] } ?: FocusRequester.Default }
-                    }
-                    .focusGroup()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = Gutter),
-                horizontalArrangement = Arrangement.spacedBy(18.dp),
-            ) {
-                rowApps.forEachIndexed { index, app ->
-                    // Keyed by app, so the tile being moved keeps its focus as it changes place.
-                    key(app.packageName) {
-                        val isMoving = app.packageName == moving
-                        AppTile(
-                            app = app,
-                            index = index,
-                            dimmed = app.packageName in hidden,
-                            moving = isMoving,
-                            faded = moving != null && !isMoving,
-                            modifier = Modifier.focusRequester(tileFocus.getOrPut(app.packageName) { FocusRequester() }),
-                            onClick = { if (isMoving) dropMove() else if (moving == null) actions.launch(app) },
-                            onMenu = { if (moving == null) menuFor = app },
-                            onStep = ::stepMove,
-                            onFocused = { has ->
-                                if (has) focusedApp = app.packageName
-                                else if (focusedApp == app.packageName) focusedApp = null
-                            },
-                        )
-                    }
-                }
-                if (hidden.isNotEmpty()) {
-                    HiddenToggle(count = hidden.size, showing = showHidden, onClick = { showHidden = !showHidden })
-                }
-            }
+            // The page stops here: near the end, the highlight moves down the screen instead.
+            Spacer(Modifier.height(28.dp))
+        }
         }
         }
 
@@ -399,27 +433,28 @@ fun HomeScreen(
 
 /* ---------------------------------------------------------------- background */
 
-/** Two slow glows, amber and teal, drifting behind everything. Redraws only, never recomposes. */
+/**
+ * Two soft glows, amber and teal, behind everything. They hold still: animating full-screen gradients
+ * made the whole screen redraw nonstop, which the TV couldn't do smoothly.
+ */
 @Composable
 private fun Ambient() {
-    val drift = rememberInfiniteTransition(label = "ambient")
-    val a = drift.animateFloat(0f, 1f, infiniteRepeatable(tween(29_000, easing = LinearEasing), RepeatMode.Reverse), label = "a")
-    val b = drift.animateFloat(0f, 1f, infiniteRepeatable(tween(43_000, easing = LinearEasing), RepeatMode.Reverse), label = "b")
-    Canvas(Modifier.fillMaxSize()) {
+    // Its own offscreen layer, so the gradients are drawn once and then reused while cards animate.
+    Canvas(Modifier.fillMaxSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }) {
         val w = size.width
         val h = size.height
         drawRect(Ink.Bg)
         drawRect(
             Brush.radialGradient(
                 listOf(Ink.Accent.copy(alpha = 0.22f), Ink.Ember.copy(alpha = 0.06f), Color.Transparent),
-                center = Offset(w * (0.70f + 0.18f * a.value), h * (-0.15f + 0.30f * b.value)),
+                center = Offset(w * 0.80f, 0f),
                 radius = w * 0.55f,
             )
         )
         drawRect(
             Brush.radialGradient(
                 listOf(Ink.Teal.copy(alpha = 0.32f), Color.Transparent),
-                center = Offset(w * (0.05f + 0.25f * b.value), h * (1.05f - 0.25f * a.value)),
+                center = Offset(w * 0.15f, h * 0.92f),
                 radius = w * 0.60f,
             )
         )
@@ -427,8 +462,40 @@ private fun Ambient() {
     }
 }
 
+/* ---------------------------------------------------------------- rows */
+
+/** Turns off the automatic scroll to whatever has focus. */
+@OptIn(ExperimentalFoundationApi::class)
+private val StayPut = object : BringIntoViewSpec {
+    override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float) = 0f
+}
+
+private val SectionGap = 22.dp // more than the 18 dp left above a focused row, so the one before is hidden
+
+/**
+ * A titled row that scrolls into position when focus enters it: its title lands just under the top
+ * edge, or as close as the end of the page allows. [toTop] scrolls back to the very top instead.
+ */
+@Composable
+private fun Section(scroll: ScrollState, toTop: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
+    var top by remember { mutableIntStateOf(0) }
+    var focused by remember { mutableStateOf(false) }
+    val margin = with(LocalDensity.current) { 18.dp.roundToPx() }
+    LaunchedEffect(focused, top) {
+        if (!focused) return@LaunchedEffect
+        scroll.animateScrollTo(if (toTop) 0 else (top - margin).coerceAtLeast(0))
+    }
+    Column(
+        Modifier
+            .onGloballyPositioned { top = it.positionInParent().y.roundToInt() }
+            .onFocusChanged { focused = it.hasFocus },
+        content = content,
+    )
+}
+
 /* ---------------------------------------------------------------- clock */
 
+/** The time and date on one line. */
 @Composable
 private fun Clock(modifier: Modifier = Modifier) {
     val context = LocalContext.current
@@ -441,27 +508,13 @@ private fun Clock(modifier: Modifier = Modifier) {
     }
     val is24 = DateFormat.is24HourFormat(context)
     val locale = Locale.getDefault()
-    val time = SimpleDateFormat(if (is24) "H:mm" else "h:mm", locale).format(now)
-    val meridiem = if (is24) "" else SimpleDateFormat("a", locale).format(now).uppercase()
-    val date = SimpleDateFormat("EEEE  ·  MMMM d", locale).format(now).uppercase()
-    val greeting = when (Calendar.getInstance().also { it.time = now }.get(Calendar.HOUR_OF_DAY)) {
-        in 5..11 -> "GOOD MORNING"
-        in 12..16 -> "GOOD AFTERNOON"
-        in 17..21 -> "GOOD EVENING"
-        else -> "LATE NIGHT"
-    }
+    val time = SimpleDateFormat(if (is24) "H:mm" else "h:mm a", locale).format(now)
+    val date = SimpleDateFormat("EEEE, MMMM d", locale).format(now)
 
-    Column(modifier) {
-        Text(greeting, style = Type.Section, color = Ink.Accent)
-        Spacer(Modifier.height(2.dp))
-        Row {
-            Text(time, style = Type.Clock, color = Ink.Text, modifier = Modifier.alignByBaseline())
-            if (meridiem.isNotEmpty()) {
-                Spacer(Modifier.width(8.dp))
-                Text(meridiem, style = Type.Meridiem, color = Ink.Text2, modifier = Modifier.alignByBaseline())
-            }
-        }
-        Text(date, style = Type.Date, color = Ink.Text2)
+    Row(modifier) {
+        Text(time, style = Type.Clock, color = Ink.Text, modifier = Modifier.alignByBaseline())
+        Spacer(Modifier.width(14.dp))
+        Text(date, style = Type.Date, color = Ink.Text2, modifier = Modifier.alignByBaseline())
     }
 }
 
@@ -511,60 +564,108 @@ private fun Modifier.focusAmount(onChange: (Boolean) -> Unit): Modifier = onFocu
 
 /* ---------------------------------------------------------------- hero cards */
 
+/**
+ * Watch Live TV. When Cable TV says which channel that is, the card shows what's on there, how far
+ * in it is and what's next, with the channel's logo on the right.
+ */
 @Composable
-private fun LiveCard(modifier: Modifier, onClick: () -> Unit) {
+private fun LiveCard(channel: FavoriteChannel?, modifier: Modifier, onClick: () -> Unit) {
+    val context = LocalContext.current
     var focused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(if (focused) 1.035f else 1f, tween(180), label = "scale")
-    val shape = RoundedCornerShape(22.dp)
-    val pulse = rememberInfiniteTransition(label = "pulse")
-    val dot = pulse.animateFloat(0.35f, 1f, infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "dot")
+    val shape = RoundedCornerShape(18.dp)
+    val logoUrl = channel?.logoUrl
+    var logo by remember(logoUrl) { mutableStateOf(logoUrl?.let { Logos.cached(it) }) }
+    LaunchedEffect(logoUrl) {
+        if (logoUrl != null && logo == null) logo = withContext(Dispatchers.IO) { Logos.load(context, logoUrl) }
+    }
 
     Box(
         modifier
             .scale(scale)
-            .shadow(if (focused) 28.dp else 0.dp, shape, ambientColor = Ink.Accent, spotColor = Ink.Accent)
+            .shadow(if (focused) 24.dp else 0.dp, shape, ambientColor = Ink.Accent, spotColor = Ink.Accent)
             .clip(shape)
-            .background(Brush.linearGradient(listOf(Color(0xFFF7B23B), Ink.Ember, Color(0xFF7A1F3D)), start = Offset.Zero, end = Offset(900f, 520f)))
+            .background(Brush.linearGradient(listOf(Color(0xFFF7B23B), Ink.Ember, Color(0xFF7A1F3D)), start = Offset.Zero, end = Offset(900f, 320f)))
             .border(if (focused) 3.dp else 0.dp, if (focused) Ink.Focus else Color.Transparent, shape)
             .focusAmount { focused = it }
             .remoteClick(onClick)
     ) {
-        // Broadcast rings, drifting off the right edge.
-        Canvas(Modifier.fillMaxSize()) {
-            val c = Offset(size.width * 0.86f, size.height * 0.52f)
-            for (i in 1..4) {
-                drawCircle(
-                    color = Color.White.copy(alpha = 0.16f - i * 0.03f),
-                    radius = size.height * 0.22f * i,
-                    center = c,
-                    style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round),
-                )
+        val image = logo
+        if (image == null) {
+            // Broadcast rings, drifting off the right edge.
+            Canvas(Modifier.fillMaxSize()) {
+                val c = Offset(size.width * 0.86f, size.height * 0.5f)
+                for (i in 1..4) {
+                    drawCircle(
+                        color = Color.White.copy(alpha = 0.16f - i * 0.03f),
+                        radius = size.height * 0.26f * i,
+                        center = c,
+                        style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round),
+                    )
+                }
+                drawCircle(Color.White.copy(alpha = 0.9f), radius = size.height * 0.08f, center = c)
             }
-            drawCircle(Color.White.copy(alpha = 0.9f), radius = size.height * 0.06f, center = c)
-        }
-
-        Row(
-            Modifier
-                .padding(18.dp)
-                .clip(RoundedCornerShape(50))
-                .background(Color(0x59000000))
-                .padding(horizontal = 10.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(Modifier.size(8.dp).alpha(dot.value).background(Ink.Live, CircleShape))
-            Spacer(Modifier.width(7.dp))
-            Text("LIVE", style = Type.Badge, color = Color.White)
-        }
-
-        Column(Modifier.align(Alignment.BottomStart).padding(22.dp)) {
-            Text("Watch Live TV", style = Type.Hero, color = Color.White)
-            Spacer(Modifier.height(4.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Filled.PlayArrow, null, tint = Color.White.copy(alpha = 0.9f), modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("Pick up on your last channel", style = Type.Body, color = Color.White.copy(alpha = 0.88f))
+        } else {
+            // On a light plate, because many channel logos are dark.
+            Box(
+                Modifier.align(Alignment.CenterEnd).padding(end = 18.dp).size(96.dp, 68.dp)
+                    .clip(RoundedCornerShape(12.dp)).background(Color(0xEBFFFFFF)).padding(8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Image(image, channel?.name, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
             }
         }
+
+        if (channel == null) {
+            Column(Modifier.align(Alignment.CenterStart).padding(horizontal = 22.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Watch Live TV", style = Type.Hero, color = Color.White)
+                    Spacer(Modifier.width(12.dp))
+                    LiveBadge()
+                }
+                Spacer(Modifier.height(4.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.PlayArrow, null, tint = Color.White.copy(alpha = 0.9f), modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Pick up on your last channel", style = Type.Body, color = Color.White.copy(alpha = 0.88f))
+                }
+            }
+        } else {
+            val progress = channel.progress()
+            Column(Modifier.align(Alignment.CenterStart).fillMaxWidth().padding(start = 22.dp, end = 134.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    LiveBadge()
+                    Spacer(Modifier.width(9.dp))
+                    Text(
+                        listOfNotNull(channel.number.takeIf { it > 0 }?.toString(), channel.name).joinToString("  ·  "),
+                        style = Type.Label, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.height(5.dp))
+                Text(channel.nowTitle ?: "Watch Live TV", style = Type.Title, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                channel.nextTitle?.let {
+                    Text("Next: $it", style = Type.Body, color = Color.White.copy(alpha = 0.85f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                if (progress != null) {
+                    Spacer(Modifier.height(6.dp))
+                    Box(Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)).background(Color(0x59000000))) {
+                        Box(Modifier.fillMaxWidth(progress).fillMaxHeight().background(Color.White))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveBadge() {
+    Row(
+        Modifier.clip(RoundedCornerShape(50)).background(Color(0x59000000)).padding(horizontal = 9.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(7.dp).background(Ink.Live, CircleShape))
+        Spacer(Modifier.width(6.dp))
+        Text("LIVE", style = Type.Badge, color = Color.White)
     }
 }
 
@@ -588,7 +689,7 @@ private fun GuideCard(modifier: Modifier, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(if (focused) 1.035f else 1f, tween(180), label = "scale")
     val glow by animateFloatAsState(if (focused) 1f else 0f, tween(220), label = "glow")
-    val shape = RoundedCornerShape(22.dp)
+    val shape = RoundedCornerShape(18.dp)
     val teal = Color(0xFF2BB3A6)
 
     Box(
@@ -607,11 +708,11 @@ private fun GuideCard(modifier: Modifier, onClick: () -> Unit) {
             .remoteClick(onClick)
     ) {
         Canvas(Modifier.fillMaxSize()) {
-            val left = size.width * 0.08f
-            val gridW = size.width * 1.05f
-            val top = size.height * 0.12f
-            val rowH = size.height * 0.095f
-            val gap = size.height * 0.035f
+            val left = size.width * 0.62f
+            val gridW = size.width * 0.52f
+            val top = size.height * 0.20f
+            val rowH = size.height * 0.12f
+            val gap = size.height * 0.05f
             val radius = CornerRadius(rowH * 0.32f)
             val nowX = left + gridW * GuideNow
 
@@ -643,10 +744,10 @@ private fun GuideCard(modifier: Modifier, onClick: () -> Unit) {
 
         Box(
             Modifier.fillMaxSize().background(
-                Brush.verticalGradient(0.45f to Color.Transparent, 1f to Color(0xCC0B1422))
+                Brush.horizontalGradient(0.45f to Color(0xCC0B1422), 0.80f to Color.Transparent)
             )
         )
-        Column(Modifier.align(Alignment.BottomStart).padding(20.dp)) {
+        Column(Modifier.align(Alignment.CenterStart).padding(horizontal = 20.dp)) {
             Text("Guide & On Demand", style = Type.Title, color = Ink.Text)
             Spacer(Modifier.height(3.dp))
             Text("What's on, and what's next", style = Type.Body, color = Ink.Text.copy(alpha = 0.78f))
@@ -805,8 +906,7 @@ private fun RoundButton(icon: ImageVector, label: String, spinning: Boolean = fa
     } else 0f
     Box(
         Modifier
-            .padding(top = 6.dp)
-            .size(46.dp)
+            .size(42.dp)
             .scale(scale)
             .clip(CircleShape)
             .background(bg)
@@ -943,9 +1043,9 @@ private fun ChannelCard(ch: FavoriteChannel, modifier: Modifier = Modifier, onCl
                     .padding(start = 11.dp, end = 11.dp, top = 6.dp, bottom = 8.dp)
             ) {
                 Text(ch.nowTitle ?: ch.name, style = Type.Label, color = Ink.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Spacer(Modifier.height(5.dp))
-                Box(Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)).background(Color(0x2EFFFFFF))) {
-                    if (progress != null) {
+                if (progress != null) {
+                    Spacer(Modifier.height(5.dp))
+                    Box(Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)).background(Color(0x2EFFFFFF))) {
                         Box(Modifier.fillMaxWidth(progress).fillMaxHeight().background(Ink.Accent))
                     }
                 }
@@ -953,7 +1053,8 @@ private fun ChannelCard(ch: FavoriteChannel, modifier: Modifier = Modifier, onCl
         }
         Spacer(Modifier.height(10.dp))
         Text(
-            if (ch.nextTitle != null) "${ch.name}  ·  Next: ${ch.nextTitle}" else ch.name,
+            // The card already shows the name when the guide has nothing, so don't say it twice.
+            listOfNotNull(ch.name.takeIf { ch.nowTitle != null }, ch.nextTitle?.let { "Next: $it" }).joinToString("  ·  "),
             style = Type.Label, color = Ink.Text2, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.alpha(labelAlpha).padding(horizontal = 4.dp),
         )
@@ -1023,8 +1124,7 @@ private fun UpdatePill(update: UpdateState, onClick: () -> Unit) {
     val fg = if (focused) Ink.Bg else Ink.Accent
     Row(
         Modifier
-            .padding(top = 6.dp)
-            .height(46.dp)
+            .height(42.dp)
             .clip(RoundedCornerShape(50))
             .background(bg)
             .border(1.dp, if (focused) Color.Transparent else Ink.Accent.copy(alpha = 0.5f), RoundedCornerShape(50))

@@ -33,9 +33,8 @@ val Figtree = FontFamily(
 
 /** Sized for Android TV's 960 by 540 dp screen. */
 object Type {
-    val Clock = TextStyle(fontFamily = Figtree, fontWeight = FontWeight.ExtraBold, fontSize = 60.sp, lineHeight = 62.sp, letterSpacing = (-2).sp)
-    val Meridiem = TextStyle(fontFamily = Figtree, fontWeight = FontWeight.Bold, fontSize = 16.sp, letterSpacing = 1.sp)
-    val Date = TextStyle(fontFamily = Figtree, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, letterSpacing = 2.4.sp)
+    val Clock = TextStyle(fontFamily = Figtree, fontWeight = FontWeight.ExtraBold, fontSize = 30.sp, lineHeight = 34.sp, letterSpacing = (-0.8).sp)
+    val Date = TextStyle(fontFamily = Figtree, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
     val Hero = TextStyle(fontFamily = Figtree, fontWeight = FontWeight.ExtraBold, fontSize = 30.sp, lineHeight = 32.sp, letterSpacing = (-0.6).sp)
     val Title = TextStyle(fontFamily = Figtree, fontWeight = FontWeight.ExtraBold, fontSize = 20.sp, lineHeight = 24.sp, letterSpacing = (-0.2).sp)
     val Body = TextStyle(fontFamily = Figtree, fontWeight = FontWeight.Medium, fontSize = 14.sp, lineHeight = 19.sp)

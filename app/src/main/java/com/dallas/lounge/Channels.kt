@@ -17,6 +17,9 @@ import java.security.MessageDigest
 /** Cable TV shares the active profile's favorites here. */
 val FAVORITES_URI: Uri = Uri.parse("content://com.dallas.cabletv.favorites/channels")
 
+/** The channel last watched in Cable TV, which is where Watch Live TV goes. */
+val LAST_CHANNEL_URI: Uri = Uri.parse("content://com.dallas.cabletv.favorites/last")
+
 /** Jellyfin's Continue Watching, shared by Cable TV. */
 val CONTINUE_URI: Uri = Uri.parse("content://com.dallas.cabletv.favorites/continue")
 
@@ -81,8 +84,13 @@ data class FavoriteChannel(
  * Reads Cable TV's favorites. Empty when Cable TV is missing, too old to share them, or hasn't
  * loaded its channels yet. Call off the main thread.
  */
-fun loadFavorites(context: Context): List<FavoriteChannel> = try {
-    context.contentResolver.query(FAVORITES_URI, null, null, null, null)?.use { c ->
+fun loadFavorites(context: Context): List<FavoriteChannel> = loadChannels(context, FAVORITES_URI)
+
+/** The channel Watch Live TV will tune to. Null when Cable TV hasn't shared one. Call off the main thread. */
+fun loadLastChannel(context: Context): FavoriteChannel? = loadChannels(context, LAST_CHANNEL_URI).firstOrNull()
+
+private fun loadChannels(context: Context, uri: Uri): List<FavoriteChannel> = try {
+    context.contentResolver.query(uri, null, null, null, null)?.use { c ->
         fun str(col: String) = c.getColumnIndex(col).takeIf { it >= 0 && !c.isNull(it) }?.let { c.getString(it) }
         fun long(col: String) = c.getColumnIndex(col).takeIf { it >= 0 && !c.isNull(it) }?.let { c.getLong(it) } ?: 0L
         buildList {
@@ -104,7 +112,7 @@ fun loadFavorites(context: Context): List<FavoriteChannel> = try {
         }
     } ?: emptyList()
 } catch (e: Exception) {
-    Log.w("Lounge", "Couldn't read Cable TV favorites", e)
+    Log.w("Lounge", "Couldn't read channels from Cable TV", e)
     emptyList()
 }
 
