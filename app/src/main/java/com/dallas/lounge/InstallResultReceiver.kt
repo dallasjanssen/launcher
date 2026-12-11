@@ -12,6 +12,11 @@ import android.util.Log
  * its confirmation screen; otherwise the update just installs and Lounge restarts on the new build.
  */
 class InstallResultReceiver : BroadcastReceiver() {
+    companion object {
+        const val EXTRA_OVERNIGHT = "com.dallas.lounge.OVERNIGHT"
+        const val EXTRA_APP_NAME = "com.dallas.lounge.APP_NAME"
+    }
+
     override fun onReceive(context: Context, intent: Intent) {
         when (val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
@@ -22,7 +27,13 @@ class InstallResultReceiver : BroadcastReceiver() {
                 }
                 confirm?.let { runCatching { context.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }
             }
-            PackageInstaller.STATUS_SUCCESS -> Log.i("Lounge", "Update installed")
+            PackageInstaller.STATUS_SUCCESS -> {
+                Log.i("Lounge", "Update installed")
+                if (intent.getBooleanExtra(EXTRA_OVERNIGHT, false)) {
+                    val name = intent.getStringExtra(EXTRA_APP_NAME) ?: "Cable TV"
+                    UpdatePrefs(context).setOvernightNotice("$name was updated overnight")
+                }
+            }
             else -> Log.w("Lounge", "Update failed ($status): ${intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)}")
         }
     }

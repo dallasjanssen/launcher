@@ -28,9 +28,27 @@ Releases. Each time Lounge comes on screen (at most once an hour) it checks for 
 releases on dallasjanssen/cabletv. The circular-arrows button beside Settings checks right away instead of
 waiting for the hourly check. OK downloads and installs each one, Cable TV first, through a
 PackageInstaller session, so Lounge becomes the installer of record and Android 12+ may skip the prompt
-next time. Cable TV updates are started by a press, never silently, so a recording is never cut off.
-Lounge's own updates name Lounge as the installing store, so Android doesn't apply side-loaded "restricted settings",
-which would switch off the Home-button service. Android still shows a confirmation when it requires one.
+next time.
+
+Checks use GitHub's ETag: the answer is cached per repo and an unchanged repo replies 304, which does not
+count against GitHub's unauthenticated rate limit. When a release asset carries a SHA-256 `digest`, the
+download must match it or it is discarded. Before installing, Lounge compares the APK's signing certificate
+with the installed app's and says "This build is signed with a different key" instead of attempting an
+install that Android would refuse.
+
+**Overnight install.** A daily job (JobScheduler, `OvernightUpdateService`) installs a pending Cable TV
+update without a press, only when all of these hold: the local time is between 02:00 and 05:00, Cable TV's
+`/meta` answered and reports `busy=0` (a `busy=1` older than 6 hours counts as stale), Lounge is not on
+screen, the digest and signature checks passed, and Lounge is Cable TV's installer of record (otherwise
+Android would ask for confirmation). If `/meta` is unavailable (an older Cable TV) it never auto-installs.
+Next time Lounge opens, the update pill reads "Cable TV was updated overnight" once. Lounge's own update
+always needs a press, because it restarts the Home service. Run the job by hand with
+`adb shell cmd jobscheduler run -f com.dallas.lounge 4201` and read why it did or did not install with
+`adb logcat -s LoungeOvernight` (it still refuses outside 02:00 to 05:00).
+
+Lounge's own updates are marked as a store install (`PACKAGE_SOURCE_STORE`) so Android doesn't apply
+side-loaded "restricted settings", which would switch off the Home-button service. Android still shows a
+confirmation when it requires one.
 
 Release signing reads `LOUNGE_KEYSTORE_PATH`, `LOUNGE_KEYSTORE_PASSWORD`, `LOUNGE_KEY_ALIAS` and
 `LOUNGE_KEY_PASSWORD` from the environment or Gradle properties (repo secrets in CI). Without them a

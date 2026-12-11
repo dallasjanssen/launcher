@@ -38,6 +38,8 @@ class MainActivity : ComponentActivity(), HomeActions {
     private var updateCheckedAt = 0L
     // The build waiting for the install permission; the install carries on when the viewer comes back.
     private var pendingInstall = false
+    // "Cable TV was updated overnight", read once from the updater and shown until the next update check.
+    private var overnightNotice: String? = null
 
     private val packageReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -55,6 +57,7 @@ class MainActivity : ComponentActivity(), HomeActions {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = AppPrefs(this)
+        OvernightUpdateService.schedule(this)
 
         // Back does nothing on the home screen; the app menu's own Back handler still wins.
         onBackPressedDispatcher.addCallback(this) {}
@@ -77,6 +80,8 @@ class MainActivity : ComponentActivity(), HomeActions {
     override fun onResume() {
         super.onResume()
         resumed = true
+        IdleGate.loungeVisible = true
+        UpdatePrefs(this).takeOvernightNotice()?.let { overnightNotice = it; if (releases.isEmpty()) setReleases(releases) }
         resumeTick++
         if (pendingInstall && packageManager.canRequestPackageInstalls()) {
             pendingInstall = false
@@ -93,6 +98,7 @@ class MainActivity : ComponentActivity(), HomeActions {
     /** The check-for-updates button: asks GitHub now, whatever the hourly timer says. */
     override fun checkForUpdates() {
         updateCheckedAt = SystemClock.elapsedRealtime()
+        overnightNotice = null
         checkForUpdate(manual = true)
     }
 
@@ -117,7 +123,7 @@ class MainActivity : ComponentActivity(), HomeActions {
     private fun setReleases(list: List<Updater.Release>) {
         releases = list
         update = when (list.size) {
-            0 -> null
+            0 -> overnightNotice?.let { UpdateState(it) }
             1 -> UpdateState("Update ${list[0].target.name}")
             else -> UpdateState("Update apps")
         }
@@ -141,12 +147,17 @@ class MainActivity : ComponentActivity(), HomeActions {
             result
                 .mapCatching { Updater.install(this@MainActivity, target, it) }
                 .onSuccess { update = UpdateState(label, "Installing $name") }
-                .onFailure { update = UpdateState(label, "$name didn't update, try again") }
+                .onFailure {
+                    // A rejected build says why (wrong key, bad checksum); anything else is a plain retry.
+                    val why = (it as? Updater.UpdateRejected)?.message
+                    update = UpdateState(label, if (why != null) "$name: $why" else "$name didn't update, try again")
+                }
         }
     }
 
     override fun onPause() {
         resumed = false
+        IdleGate.loungeVisible = false
         super.onPause()
     }
 

@@ -4,11 +4,14 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
+import android.content.pm.Signature
 import android.os.Build
 import org.json.JSONArray
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 
 /**
  * Keeps Lounge and Cable TV up to date from their public GitHub repos, the same way Cable TV updates
@@ -26,7 +29,11 @@ object Updater {
         Target("com.dallas.lounge", "dallasjanssen/launcher", "Lounge"),
     )
 
-    data class Release(val target: Target, val versionCode: Int, val apkUrl: String)
+    /** [sha256] is the asset digest from GitHub as lowercase hex, or null when the API did not provide one. */
+    data class Release(val target: Target, val versionCode: Int, val apkUrl: String, val sha256: String? = null)
+
+    /** A failure whose message is fit to show on screen. */
+    class UpdateRejected(message: String) : Exception(message)
 
     /** The installed versionCode of [packageName], or null when it isn't installed. */
     fun installedVersion(context: Context, packageName: String): Long? = runCatching {
@@ -39,7 +46,7 @@ object Updater {
         var failure: Throwable? = null
         val found = TARGETS.mapNotNull { target ->
             val installed = installedVersion(context, target.packageName) ?: return@mapNotNull null
-            runCatching { latest(target, installed) }.onFailure { failure = it }.getOrNull()
+            runCatching { latest(context, target, installed) }.onFailure { failure = it }.getOrNull()
         }
         // Only report a failure when nothing could be checked, so one slow repo doesn't hide the other.
         failure?.let { if (found.isEmpty()) throw it }
@@ -54,28 +61,45 @@ object Updater {
             setRequestProperty("User-Agent", "Lounge/1.0")
         }
 
-    /** The newest release if it is newer than [currentCode], otherwise null. Call off the main thread. */
-    fun latest(target: Target, currentCode: Long): Release? {
-        val conn = open("https://api.github.com/repos/${target.repo}/releases?per_page=20", 20_000)
+    /**
+     * The newest release if it is newer than [currentCode], otherwise null. Call off the main thread.
+     * The response is cached with its ETag and sent back as If-None-Match, so an unchanged repo answers
+     * 304, which GitHub does not count against the unauthenticated rate limit.
+     */
+    fun latest(context: Context, target: Target, currentCode: Long): Release? {
+        val candidates = releaseCandidates(UpdatePrefs(context), target.repo)
+        return UpdateLogic.pickLatest(candidates, currentCode)?.let { Release(target, it.code, it.apkUrl, it.sha256) }
+    }
+
+    private fun releaseCandidates(store: UpdatePrefs, repo: String): List<UpdateLogic.Candidate> {
+        val cached = store.cached(repo)
+        val etag = store.etag(repo)
+        val conn = open("https://api.github.com/repos/$repo/releases?per_page=20", 20_000)
         conn.setRequestProperty("Accept", "application/vnd.github+json")
+        if (cached != null && etag != null) conn.setRequestProperty("If-None-Match", etag)
         try {
-            if (conn.responseCode !in 200..299) error("GitHub returned HTTP ${conn.responseCode}")
+            val code = conn.responseCode
+            if (code == HttpURLConnection.HTTP_NOT_MODIFIED && cached != null) return cached
+            if (code !in 200..299) error("GitHub returned HTTP $code")
             val releases = JSONArray(conn.inputStream.bufferedReader().use { it.readText() })
-            var best: Release? = null
+            val found = mutableListOf<UpdateLogic.Candidate>()
             for (i in 0 until releases.length()) {
                 val json = releases.optJSONObject(i) ?: continue
-                val code = buildNumber(json.optString("tag_name")) ?: continue
-                if (code <= currentCode || code <= (best?.versionCode ?: 0)) continue
+                val build = buildNumber(json.optString("tag_name")) ?: continue
                 val assets = json.optJSONArray("assets") ?: continue
                 for (a in 0 until assets.length()) {
                     val asset = assets.optJSONObject(a) ?: continue
                     if (asset.optString("name") == APK_NAME) {
-                        asset.optString("browser_download_url").takeIf { it.isNotEmpty() }?.let { best = Release(target, code, it) }
+                        val url = asset.optString("browser_download_url")
+                        if (url.isNotEmpty()) {
+                            found += UpdateLogic.Candidate(build, url, UpdateLogic.parseDigest(asset.optString("digest")))
+                        }
                         break
                     }
                 }
             }
-            return best
+            store.save(repo, conn.getHeaderField("ETag"), found)
+            return found
         } finally {
             conn.disconnect()
         }
@@ -83,7 +107,8 @@ object Updater {
 
     /**
      * Downloads the APK and returns the file. Bytes go to a partial file first, and only a complete
-     * download replaces the APK, so the installer never sees a half-written build.
+     * download replaces the APK, so the installer never sees a half-written build. When the release
+     * carries a GitHub digest, the SHA-256 of the bytes must match it or the download is discarded.
      */
     fun download(context: Context, release: Release): File {
         val dir = File(context.cacheDir, "updates").apply { mkdirs() }
@@ -94,10 +119,25 @@ object Updater {
         try {
             if (conn.responseCode !in 200..299) error("Download returned HTTP ${conn.responseCode}")
             val expected = conn.contentLengthLong
-            conn.inputStream.use { input -> partial.outputStream().use { input.copyTo(it) } }
+            val sha = MessageDigest.getInstance("SHA-256")
+            conn.inputStream.use { input ->
+                partial.outputStream().use { out ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        sha.update(buffer, 0, n)
+                        out.write(buffer, 0, n)
+                    }
+                }
+            }
             if (expected > 0L && partial.length() != expected) {
                 partial.delete()
                 error("The download was incomplete.")
+            }
+            if (!UpdateLogic.digestMatches(release.sha256, UpdateLogic.hex(sha.digest()))) {
+                partial.delete()
+                throw UpdateRejected("The download doesn't match its published checksum")
             }
         } finally {
             conn.disconnect()
@@ -115,11 +155,25 @@ object Updater {
      * record and Android 12+ may let later updates through without asking. When Android does ask,
      * [InstallResultReceiver] shows the confirmation.
      *
-     * Lounge's own updates name Lounge as a store, as the TVs' owner chose. Otherwise Android marks them
-     * as a downloaded file and applies "restricted settings", which switches off the Home-button
-     * accessibility service. Cable TV has no such service, so its updates aren't marked.
+     * Lounge's own updates are marked PACKAGE_SOURCE_STORE, as the TVs' owner chose. Without it Android
+     * treats the new build as a downloaded file and applies "restricted settings" to it, which switches
+     * off the Home-button accessibility service and leaves the TV on Google's home screen. Store installs
+     * are exempt from that. The trade-off is that Android sees Lounge as an app store. Cable TV has no
+     * accessibility service, so its updates aren't marked.
+     *
+     * Before a session is created the APK's signing certificate is compared with the installed one, so a
+     * build signed with another key stops here with a clear message. [requireKnownSignature] makes an
+     * unreadable certificate (before Android 9) count as a failure, which unattended installs use.
+     * [overnight] tags the result so [InstallResultReceiver] can leave the "updated overnight" notice.
      */
-    fun install(context: Context, release: Release, apk: File) {
+    fun install(context: Context, release: Release, apk: File, requireKnownSignature: Boolean = false, overnight: Boolean = false) {
+        val check = checkSignature(context, release.target.packageName, apk)
+        if (!UpdateLogic.signatureAllowsInstall(check, requireKnownSignature)) {
+            throw UpdateRejected(
+                if (check == UpdateLogic.SignatureCheck.MISMATCH) UpdateLogic.DIFFERENT_KEY_MESSAGE
+                else "This build's signature could not be checked",
+            )
+        }
         val installer = context.packageManager.packageInstaller
         val self = release.target.packageName == context.packageName
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
@@ -136,6 +190,8 @@ object Updater {
                     session.fsync(out)
                 }
                 val result = Intent(context, InstallResultReceiver::class.java).setPackage(context.packageName)
+                    .putExtra(InstallResultReceiver.EXTRA_OVERNIGHT, overnight)
+                    .putExtra(InstallResultReceiver.EXTRA_APP_NAME, release.target.name)
                 val flags = PendingIntent.FLAG_UPDATE_CURRENT or
                     (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
                 session.commit(PendingIntent.getBroadcast(context, sessionId, result, flags).intentSender)
@@ -144,6 +200,23 @@ object Updater {
             runCatching { installer.abandonSession(sessionId) }
             throw e
         }
+    }
+
+    /** Compares the APK's signing certificate with the installed app's. UNKNOWN before Android 9. */
+    fun checkSignature(context: Context, packageName: String, apk: File): UpdateLogic.SignatureCheck {
+        if (Build.VERSION.SDK_INT < 28) return UpdateLogic.SignatureCheck.UNKNOWN
+        return runCatching {
+            val pm = context.packageManager
+            val flags = PackageManager.GET_SIGNING_CERTIFICATES
+            val installed = pm.getPackageInfo(packageName, flags).signingInfo
+            val archive = pm.getPackageArchiveInfo(apk.path, flags)?.signingInfo
+            fun hashes(signers: Array<Signature>?) = signers?.map { UpdateLogic.sha256Hex(it.toByteArray()) }?.toSet()
+            UpdateLogic.signatureCheck(
+                installed = hashes(installed?.apkContentsSigners),
+                installedHistory = hashes(installed?.signingCertificateHistory).orEmpty(),
+                archive = hashes(archive?.apkContentsSigners),
+            )
+        }.getOrDefault(UpdateLogic.SignatureCheck.UNKNOWN)
     }
 
     /** The number in a tag like build-42, or null for any other tag. */
