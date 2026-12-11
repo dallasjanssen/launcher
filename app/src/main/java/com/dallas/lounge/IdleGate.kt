@@ -6,9 +6,9 @@ import android.net.Uri
 /** Whether an unattended Cable TV update may install right now. See "Overnight idle update" in contract-v2. */
 object IdleGate {
     // Every Cable TV provider literal lives here, so swapping in the shared Contract.kt is one edit.
-    private const val META_URI = "content://com.dallas.cabletv.favorites/meta"
-    private const val COL_BUSY = "busy"
-    private const val COL_UPDATED_AT = "updated_at"
+    private val META_URI = "content://${Contract.AUTHORITY}/${Contract.PATH_META}"
+    private const val COL_BUSY = "busy"          // Contract.META_COLUMNS
+    private const val COL_UPDATED_AT = "updated_at" // Contract.META_COLUMNS
 
     const val WINDOW_START_HOUR = 2
     const val WINDOW_END_HOUR = 5

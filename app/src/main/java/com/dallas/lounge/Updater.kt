@@ -26,7 +26,7 @@ object Updater {
     /** Cable TV first: installing Lounge restarts Lounge, so it goes last. */
     val TARGETS = listOf(
         Target(CABLE_TV, "dallasjanssen/cabletv", "Cable TV"),
-        Target("com.dallas.lounge", "dallasjanssen/launcher", "Lounge"),
+        Target(Contract.LOUNGE_PACKAGE, "dallasjanssen/launcher", "Lounge"),
     )
 
     /** [sha256] is the asset digest from GitHub as lowercase hex, or null when the API did not provide one. */
