@@ -104,3 +104,10 @@ jobs:
             --target "$GITHUB_SHA" \
             --title "Build ${GITHUB_RUN_NUMBER}" \
             --notes "Automatic build from commit ${GITHUB_SHA}."
+
+      # Rebuilds dallasjanssen/fdroid right away. A failure here never fails the release.
+      - name: Update the F-Droid repo
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.FDROID_TOKEN }}
+        run: gh workflow run publish.yml -R dallasjanssen/fdroid
