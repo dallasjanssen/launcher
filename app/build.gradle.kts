@@ -15,7 +15,8 @@ android {
         // CI passes -PversionCode=<run number>, which is also the build-<number> release tag the
         // in-app updater compares against. Local builds stay at 1, so they never look newer.
         versionCode = (project.findProperty("versionCode") as? String)?.toIntOrNull() ?: 1
-        versionName = "1.0"
+        // The build number is part of the name so F-Droid and Android settings show which build this is.
+        versionName = "1.0.$versionCode"
     }
 
     // Release signing reads LOUNGE_KEYSTORE_PATH, LOUNGE_KEYSTORE_PASSWORD, LOUNGE_KEY_ALIAS and
