@@ -12,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import java.security.SecureRandom
 
 const val CABLE_TV = "com.dallas.cabletv"
 
@@ -87,9 +88,20 @@ class AppPrefs(context: Context) {
         get() = prefs.getInt("lastRunVersion", 0)
         set(value) = prefs.edit().putInt("lastRunVersion", value).apply()
 
+    /** What Home Assistant has to send with each message. Made on first use, and different on every TV. */
+    val noticeKey: String
+        get() = prefs.getString("noticeKey", null) ?: newNoticeKey().also { prefs.edit().putString("noticeKey", it).apply() }
+
     /** Saved order first; apps installed since then go after it, alphabetically. */
     fun sort(apps: List<AppEntry>): List<AppEntry> {
         val rank = order.withIndex().associate { (i, p) -> p to i }
         return apps.sortedWith(compareBy<AppEntry> { rank[it.packageName] ?: Int.MAX_VALUE }.thenBy { it.label.lowercase() })
     }
+}
+
+/** 16 characters, leaving out the ones that look alike on a TV across the room. */
+private fun newNoticeKey(): String {
+    val letters = "abcdefghjkmnpqrstuvwxyz23456789"
+    val random = SecureRandom()
+    return (1..16).map { letters[random.nextInt(letters.length)] }.joinToString("")
 }

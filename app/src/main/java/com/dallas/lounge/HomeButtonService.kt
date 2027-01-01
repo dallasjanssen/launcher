@@ -19,6 +19,9 @@ import android.view.accessibility.AccessibilityEvent
  *  - opens Lounge whenever Google's home screen appears anyway, such as at power-on.
  *    The first time after each power-on it opens Cable TV on top of Lounge.
  *
+ * It also shows messages from Home Assistant over any app (see [NoticeServer] and [NoticeOverlay]),
+ * because it is the one part of Lounge that is always running and may draw over other apps.
+ *
  * Its config only subscribes to window changes from Google's home screen package, so it never
  * sees anything from other apps.
  */
@@ -27,6 +30,8 @@ class HomeButtonService : AccessibilityService() {
     private val handler = Handler(Looper.getMainLooper())
     private val retryOpen = Runnable { openLounge() }
     private var bootLaunchAt = 0L
+    private var notices: NoticeServer? = null
+    private var overlay: NoticeOverlay? = null
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
         if (event.keyCode != KeyEvent.KEYCODE_HOME) return false
@@ -45,12 +50,41 @@ class HomeButtonService : AccessibilityService() {
 
     override fun onInterrupt() {}
 
+    override fun onUnbind(intent: Intent?): Boolean {
+        stopNotices()
+        return super.onUnbind(intent)
+    }
+
+    override fun onDestroy() {
+        stopNotices()
+        super.onDestroy()
+    }
+
+    private fun startNotices() {
+        stopNotices()
+        val screen = NoticeOverlay(this).also { overlay = it }
+        notices = NoticeServer(NoticeServer.PORT, AppPrefs(this).noticeKey) { notice ->
+            // Skipped if the service stopped while the message was on its way here.
+            handler.post { if (overlay === screen) screen.show(notice) }
+        }.also { it.start() }
+        running = this
+    }
+
+    private fun stopNotices() {
+        notices?.stop()
+        notices = null
+        overlay?.close()
+        overlay = null
+        if (running === this) running = null
+    }
+
     /**
      * Installing an update closes Lounge, which leaves Google's home screen showing. When the service
      * comes back on a newer version, put Lounge back on screen. The first run after install doesn't count.
      */
     override fun onServiceConnected() {
         super.onServiceConnected()
+        startNotices()
         val prefs = AppPrefs(this)
         val previous = prefs.lastRunVersion
         prefs.lastRunVersion = BuildConfig.VERSION_CODE
@@ -103,8 +137,18 @@ class HomeButtonService : AccessibilityService() {
             .onFailure { Log.w(TAG, "Couldn't open Cable TV", it) }
     }
 
-    private companion object {
-        const val TAG = "Lounge"
-        const val GOOGLE_HOME = "com.google.android.apps.tv.launcherx"
+    companion object {
+        private const val TAG = "Lounge"
+        private const val GOOGLE_HOME = "com.google.android.apps.tv.launcherx"
+
+        /** The running service. Lounge's own screen is in the same process. Main thread only. */
+        private var running: HomeButtonService? = null
+
+        /** Shows [notice] on this TV, or returns false when the service is switched off. */
+        fun show(notice: TvNotice): Boolean {
+            val screen = running?.overlay ?: return false
+            screen.show(notice)
+            return true
+        }
     }
 }

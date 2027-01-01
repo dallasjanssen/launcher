@@ -44,6 +44,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Icon
@@ -87,6 +88,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.net.Inet4Address
+import java.net.NetworkInterface
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -122,6 +125,7 @@ fun HomeScreen(
     var prefsVersion by remember { mutableIntStateOf(0) }
     var showHidden by remember { mutableStateOf(false) }
     var menuFor by remember { mutableStateOf<AppEntry?>(null) }
+    var showNotices by remember { mutableStateOf(false) }
     // The app to put focus back on, and a counter so asking again for the same app still runs.
     var pendingFocus by remember { mutableStateOf<String?>(null) }
     var focusRequestId by remember { mutableIntStateOf(0) }
@@ -216,6 +220,7 @@ fun HomeScreen(
     }
 
     val liveFocus = remember { FocusRequester() }
+    val bellFocus = remember { FocusRequester() }
     val tileFocus = remember { mutableMapOf<String, FocusRequester>() }
     val firstChannelFocus = remember { FocusRequester() }
     val firstResumeFocus = remember { FocusRequester() }
@@ -251,7 +256,7 @@ fun HomeScreen(
         // bounce on each Left or Right. Only the rows (see Section) move the page up and down; sideways
         // scrolling inside a row keeps the usual behaviour.
         val sideways = LocalBringIntoViewSpec.current
-        CompositionLocalProvider(LocalBehindMenu provides (menuFor != null), LocalBringIntoViewSpec provides StayPut) {
+        CompositionLocalProvider(LocalBehindMenu provides (menuFor != null || showNotices), LocalBringIntoViewSpec provides StayPut) {
         Column(
             Modifier
                 .fillMaxSize()
@@ -268,6 +273,8 @@ fun HomeScreen(
                         Spacer(Modifier.width(12.dp))
                     }
                     RoundButton(Icons.Outlined.Refresh, "Check for updates", spinning = checkingUpdates, onClick = actions::checkForUpdates)
+                    Spacer(Modifier.width(12.dp))
+                    RoundButton(Icons.Outlined.Notifications, "Notifications", Modifier.focusRequester(bellFocus), onClick = { showNotices = true })
                     Spacer(Modifier.width(12.dp))
                     RoundButton(Icons.Outlined.Settings, "Settings", onClick = actions::openSettings)
                 }
@@ -394,7 +401,7 @@ fun HomeScreen(
         }
 
         AnimatedVisibility(
-            visible = menuFor != null,
+            visible = menuFor != null || showNotices,
             enter = fadeIn(tween(160)),
             exit = fadeOut(tween(160)),
         ) {
@@ -427,6 +434,20 @@ fun HomeScreen(
                 onOpen = { menuFor = null; actions.launch(app) },
                 onInfo = { menuFor = null; actions.openAppInfo(app.packageName) },
             )
+        }
+        AnimatedVisibility(
+            visible = showNotices,
+            modifier = Modifier.align(Alignment.CenterEnd),
+            enter = slideInHorizontally(tween(220)) { it },
+            exit = slideOutHorizontally(tween(180)) { it },
+        ) {
+            NoticePanel(prefs.noticeKey, onDismiss = { showNotices = false })
+        }
+        // Closing the panel leaves focus on the button that opened it.
+        var noticesOpened by remember { mutableStateOf(false) }
+        LaunchedEffect(showNotices) {
+            if (showNotices) noticesOpened = true
+            else if (noticesOpened) repeat(6) { runCatching { bellFocus.requestFocus() }; delay(40) }
         }
     }
 }
@@ -895,7 +916,7 @@ private fun HiddenToggle(count: Int, showing: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun RoundButton(icon: ImageVector, label: String, spinning: Boolean = false, onClick: () -> Unit) {
+private fun RoundButton(icon: ImageVector, label: String, modifier: Modifier = Modifier, spinning: Boolean = false, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
     val bg by animateColorAsState(if (focused) Ink.Focus else Ink.Glass, tween(140), label = "bg")
     val scale by animateFloatAsState(if (focused) 1.1f else 1f, tween(140), label = "scale")
@@ -905,7 +926,7 @@ private fun RoundButton(icon: ImageVector, label: String, spinning: Boolean = fa
             .animateFloat(0f, 360f, infiniteRepeatable(tween(900, easing = LinearEasing)), label = "turn").value
     } else 0f
     Box(
-        Modifier
+        modifier
             .size(42.dp)
             .scale(scale)
             .clip(CircleShape)
@@ -986,6 +1007,66 @@ private fun MenuRow(icon: ImageVector?, text: String, modifier: Modifier = Modif
     }
     Spacer(Modifier.height(4.dp))
 }
+
+/* ---------------------------------------------------------------- notifications */
+
+/** What Home Assistant needs to reach this TV, and a way to see what a message looks like. */
+@Composable
+internal fun NoticePanel(key: String, onDismiss: () -> Unit) {
+    BackHandler(onBack = onDismiss)
+    val first = remember { FocusRequester() }
+    LaunchedEffect(Unit) { delay(60); runCatching { first.requestFocus() } }
+    val address by produceState<String?>(null) { value = withContext(Dispatchers.IO) { homeNetworkAddress() } }
+    var failed by remember { mutableStateOf(false) }
+
+    Column(
+        Modifier
+            .fillMaxHeight()
+            .width(340.dp)
+            .background(Ink.Surface)
+            .padding(32.dp)
+            .focusGroup()
+    ) {
+        Text("Notifications", style = Type.Title, color = Ink.Text)
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "Home Assistant can show messages on this TV, over any app. Give it this address and key.",
+            style = Type.Body, color = Ink.Text2,
+        )
+        Spacer(Modifier.height(20.dp))
+        Text("ADDRESS", style = Type.Section, color = Ink.Text3)
+        Spacer(Modifier.height(4.dp))
+        Text(address?.let { "$it:${NoticeServer.PORT}" } ?: "No network", style = Type.Title, color = Ink.Text)
+        Spacer(Modifier.height(16.dp))
+        Text("KEY", style = Type.Section, color = Ink.Text3)
+        Spacer(Modifier.height(4.dp))
+        // In fours, so it is easy to read across the room. The spaces are not part of it.
+        Text(key.chunked(4).joinToString(" "), style = Type.Title, color = Ink.Text)
+        Text("Type it without the spaces", style = Type.Label, color = Ink.Text3)
+        Spacer(Modifier.height(20.dp))
+        MenuRow(Icons.Outlined.Notifications, "Show a test message", Modifier.focusRequester(first)) {
+            failed = !HomeButtonService.show(
+                TvNotice("Test message", "Messages from Home Assistant look like this.", tag = "lounge-test"),
+            )
+        }
+        if (failed) {
+            Text(
+                "Turn on the Lounge Home button service in Settings, Accessibility first.",
+                style = Type.Body, color = Ink.Accent, modifier = Modifier.padding(horizontal = 14.dp),
+            )
+        }
+    }
+}
+
+/** This TV's IPv4 address on the home network, or null when it isn't connected. */
+private fun homeNetworkAddress(): String? = runCatching {
+    NetworkInterface.getNetworkInterfaces().toList()
+        .filter { it.isUp && !it.isLoopback }
+        .sortedBy { if (it.name.startsWith("eth") || it.name.startsWith("wlan")) 0 else 1 }
+        .flatMap { it.inetAddresses.toList() }
+        .firstOrNull { it is Inet4Address && it.isSiteLocalAddress }
+        ?.hostAddress
+}.getOrNull()
 
 /* ---------------------------------------------------------------- favorite channels */
 

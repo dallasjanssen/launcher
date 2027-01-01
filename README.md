@@ -20,6 +20,59 @@ Instead, Lounge includes an accessibility service, `HomeButtonService`, that:
 
 Its config only subscribes to window changes from Google's launcher package.
 
+## Notifications from Home Assistant
+
+Home Assistant can show a message in the top right corner of the TV, over whatever app is open, Cable TV
+included. The remote keeps controlling the app underneath. The Home-button service draws the message and listens
+for it on port 8767, so that service has to be on.
+
+The bell button beside Settings shows the TV's address and key, and **Show a test message** previews one. Each
+TV has its own key. Give the TV a fixed address in the router so it doesn't change.
+
+In Home Assistant's `configuration.yaml`, add one entry per TV:
+
+```yaml
+rest_command:
+  notify_living_room_tv:
+    url: "http://192.168.1.50:8767/notify"
+    method: post
+    headers:
+      authorization: "Bearer thekeyfromthetv1"
+    content_type: "application/json"
+    payload: >-
+      {{ {
+        "title": title | default(""),
+        "message": message | default(""),
+        "image": image | default(""),
+        "color": color | default(""),
+        "duration": duration | default(""),
+        "tag": tag | default("")
+      } | to_json }}
+```
+
+Restart Home Assistant once after adding it. Then any automation or script can use it:
+
+```yaml
+action: rest_command.notify_living_room_tv
+data:
+  title: Front door
+  message: Someone is at the door
+  color: "#FF5252"
+  duration: 15
+  tag: front-door
+```
+
+| Field | Meaning |
+| --- | --- |
+| `title`, `message` | The text. At least one of them is needed |
+| `image` | An http or https picture the TV can reach by itself. It appears once it has loaded |
+| `color` | The stripe down the side, such as `#FF5252`. Amber when left out |
+| `duration` | Seconds on screen, 1 to 120. 8 when left out |
+| `tag` | A new message with the same tag replaces the one on screen |
+
+Up to three messages show at once, newest on top. Messages are not kept: one sent while the TV is off or asleep
+may not be seen. The key travels over plain HTTP, so don't open port 8767 to the internet.
+
 ## Updates
 
 Every push to `main` builds a signed release and publishes it as `build-<run number>` on this repo's

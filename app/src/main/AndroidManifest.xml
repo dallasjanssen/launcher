@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Channel logos for the favorites row. -->
+    <!-- Channel logos for the favorites row, updates, and messages from Home Assistant. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Only used to hand a downloaded Lounge update to the system installer. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
